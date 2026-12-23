@@ -564,3 +564,78 @@ class TestVoiceboxAppAsync:
             results[2].sparql_query
             == "PREFIX : <http://example.org/>\nSELECT (COUNT(?product) AS ?count)\nWHERE {\n  ?product a :Product .\n}"
         )
+
+
+V1_ANSWER = {
+    "result": "42",
+    "conversation_id": "550e8400-e29b-41d4-a716-446655440000",
+    "message_id": "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+}
+
+
+def _assert_v1_request(route, auth_override=None):
+    """The exact v1 request. A missing conversation id is sent as null."""
+    request = route.calls.last.request
+    assert json.loads(request.content) == {
+        "query": "How many?",
+        "conversation_id": None,
+    }
+    assert request.headers["Authorization"] == "Bearer app-key"
+    assert request.headers["X-Client-Id"] == "me"
+    assert request.headers.get("X-SD-Auth-Token") == auth_override
+
+
+class TestV1RequestUnchanged:
+    """Pin the v1 wire format, so that work on v2 cannot change it"""
+
+    @pytest.mark.parametrize("auth_override", [None, "sd-token"])
+    @pytest.mark.parametrize(
+        "method, path",
+        [
+            ("ask", "ask"),
+            ("generate_query", "generate-query"),
+            ("stream_ask", "stream/ask"),
+        ],
+    )
+    @respx.mock
+    def test_sync(self, method, path, auth_override):
+        with Client() as client:
+            route = respx.post(f"{client.base_url}/v1/voicebox/{path}").mock(
+                return_value=httpx.Response(200, json=V1_ANSWER)
+            )
+            app = client.voicebox_app("app-key", "me")
+            result = getattr(app, method)(
+                "How many?", stardog_auth_token_override=auth_override
+            )
+            if method == "stream_ask":
+                with result as stream:
+                    list(stream)
+        _assert_v1_request(route, auth_override)
+
+    @pytest.mark.parametrize("auth_override", [None, "sd-token"])
+    @pytest.mark.parametrize(
+        "method, path",
+        [
+            ("async_ask", "ask"),
+            ("async_generate_query", "generate-query"),
+            ("async_stream_ask", "stream/ask"),
+        ],
+    )
+    @respx.mock
+    @pytest.mark.asyncio
+    async def test_async(self, method, path, auth_override):
+        async with AsyncClient() as client:
+            route = respx.post(f"{client.base_url}/v1/voicebox/{path}").mock(
+                return_value=httpx.Response(200, json=V1_ANSWER)
+            )
+            app = client.voicebox_app("app-key", "me")
+            result = getattr(app, method)(
+                "How many?", stardog_auth_token_override=auth_override
+            )
+            if method == "async_stream_ask":
+                async with result as stream:
+                    async for _ in stream:
+                        pass
+            else:
+                await result
+        _assert_v1_request(route, auth_override)

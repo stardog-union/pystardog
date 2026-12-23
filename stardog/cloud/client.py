@@ -20,6 +20,10 @@ class StardogCloudAPIEndpoints(str, enum.Enum):
 
 ResponseType = Union[httpx.Response, Awaitable[httpx.Response]]
 
+_NO_V2_API_MESSAGE = (
+    "This server does not offer the v2 API. Launchpad needs v4.3.0 or later."
+)
+
 
 class BaseClient(ABC):
     _DEFAULT_TIMEOUT = 30.0
@@ -65,20 +69,37 @@ class BaseClient(ABC):
         """
 
         if response.is_error:
+            status_code = response.status_code
             try:
                 error_data = response.json()
             except json.JSONDecodeError:
                 error_data = {"message": response.text}
+                if status_code == 404 and self._is_v2_request(response.request):
+                    error_data = {"message": _NO_V2_API_MESSAGE}
 
-            status_code = response.status_code
             msg = error_data.get("message", "") or error_data.get("detail")
+
+            # Every v2 error has a code and v1 errors never do.
+            v2_fields = {}
+            if error_data.get("code"):
+                v2_fields["code"] = error_data["code"]
+                v2_fields["details"] = error_data.get("details")
+                retry_after = response.headers.get("Retry-After", "")
+                if status_code == 429 and retry_after.isdecimal():
+                    v2_fields["retry_after"] = int(retry_after)
 
             exception_class = _API_STATUS_EXCEPTIONS.get(
                 status_code, StardogCloudException
             )
-            raise exception_class(msg, status_code)
+            raise exception_class(msg, status_code, **v2_fields)
 
         return response
+
+    def _is_v2_request(self, request: httpx.Request) -> bool:
+        """Whether the request went to a v2 endpoint. The base URL is left out of the
+        check because it can hold a ``/v2/`` of its own."""
+        base_path = httpx.URL(self.base_url).path.rstrip("/")
+        return request.url.path.startswith(f"{base_path}/v2/")
 
 
 class Client(BaseClient):
@@ -162,17 +183,7 @@ class Client(BaseClient):
         with self._client.stream("POST", path, **kwargs) as response:
             if response.is_error:
                 response.read()
-                try:
-                    error_data = response.json()
-                except json.JSONDecodeError:
-                    error_data = {"message": response.text}
-                status_code = response.status_code
-                msg = error_data.get("message", "") or error_data.get("detail")
-                exception_class = _API_STATUS_EXCEPTIONS.get(
-                    status_code, StardogCloudException
-                )
-                raise exception_class(msg, status_code)
-            yield response
+            yield self._handle_response(response)
 
     def voicebox_app(
         self, app_api_token: str, client_id: Optional[str] = None
@@ -265,17 +276,7 @@ class AsyncClient(BaseClient):
         async with self._client.stream("POST", path, **kwargs) as response:
             if response.is_error:
                 await response.aread()
-                try:
-                    error_data = response.json()
-                except json.JSONDecodeError:
-                    error_data = {"message": response.text}
-                status_code = response.status_code
-                msg = error_data.get("message", "") or error_data.get("detail")
-                exception_class = _API_STATUS_EXCEPTIONS.get(
-                    status_code, StardogCloudException
-                )
-                raise exception_class(msg, status_code)
-            yield response
+            yield self._handle_response(response)
 
     def voicebox_app(
         self, app_api_token: str, client_id: Optional[str] = None
