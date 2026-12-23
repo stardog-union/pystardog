@@ -3,18 +3,19 @@ Interactive Voicebox example demonstrating the two-step query process.
 
 This example shows how to:
 1. Use Voicebox to ask natural language questions against your knowledge graph
-2. Use pystardog to execute the generated SPARQL query using database settings 
-   from your Voicebox app configuration
+2. Use pystardog to execute the generated SPARQL query on the same database
 
 Key concepts demonstrated:
-- Voicebox apps have pre-configured database settings managed in Stardog Cloud
+- A target says which connection and database a question runs on, and optionally
+  which model
 - When using pystardog directly, you must provide your own connection credentials
-- The same database and graph settings are used for both steps
 
 Requirements:
 - pip install pystardog[cloud] rich
-- Valid Voicebox API token from Stardog Cloud console
+- A user API token from Stardog Cloud
 - Stardog connection credentials for query execution
+
+Run it without a connection id to list the connections you can use.
 """
 
 import argparse
@@ -32,15 +33,7 @@ import stardog
 import stardog.cloud
 import stardog.cloud.exceptions
 import stardog.exceptions
-from stardog.cloud.voicebox import VoiceboxApp, VoiceboxAppSettings
-
-
-@dataclass
-class VoiceboxConfig:
-    """Configuration for Voicebox Cloud API access."""
-
-    app_api_token: str
-    client_id: str
+from stardog.cloud.api_v2 import ApiV2, VoiceboxTarget
 
 
 @dataclass
@@ -52,74 +45,35 @@ class StardogConfig:
     password: str
 
 
-@dataclass
-class AppConfig:
-    """Complete application configuration."""
-
-    voicebox: VoiceboxConfig
-    stardog: StardogConfig
-
-
-def get_configuration(args: argparse.Namespace) -> AppConfig:
-    """Get configuration from CLI args with environment variable fallbacks."""
-    # CLI args take precedence over environment variables
-    app_api_token = args.app_api_token or os.getenv("VOICEBOX_API_TOKEN")
-    client_id = args.client_id or os.getenv("VOICEBOX_CLIENT_ID") or "pystardog-example"
-
-    if not app_api_token:
-        raise ValueError(
-            "VOICEBOX_API_TOKEN is required. "
-            "Use --app-api-token CLI arg or set VOICEBOX_API_TOKEN environment variable. "
-            "The API token is obtained from your Stardog Cloud console."
-        )
-
-    voicebox_config = VoiceboxConfig(app_api_token=app_api_token, client_id=client_id)
-
-    # For Stardog config, CLI args provide defaults, env vars can override
-    stardog_config = StardogConfig(
+def get_stardog_config(args: argparse.Namespace) -> StardogConfig:
+    """Get the direct connection from CLI args, which env vars can override."""
+    return StardogConfig(
         endpoint=os.getenv("STARDOG_ENDPOINT", args.stardog_endpoint),
         username=os.getenv("STARDOG_USERNAME", args.stardog_username),
         password=os.getenv("STARDOG_PASSWORD", args.stardog_password),
     )
 
-    return AppConfig(voicebox=voicebox_config, stardog=stardog_config)
 
-
-def display_app_settings(
-    voicebox: VoiceboxApp, console: Console
-) -> Optional[VoiceboxAppSettings]:
-    """Display Voicebox app configuration and return settings."""
-    try:
-        settings = voicebox.settings()
-        settings_text = f"[magenta]Name:[/magenta] {settings.name}\n"
-        settings_text += f"[magenta]Database:[/magenta] {settings.database}\n"
-        settings_text += f"[magenta]Model:[/magenta] {settings.model}\n"
-        settings_text += (
-            f"[magenta]Named Graphs:[/magenta] {', '.join(settings.named_graphs)}\n"
+def display_connections(api: ApiV2, console: Console) -> None:
+    """List the connections the token can use."""
+    table = Table(title="Your connections", header_style="bold blue")
+    for column in ("ID", "Name", "Endpoint", "Auth", "Workspace"):
+        table.add_column(column)
+    for connection in api.connections():
+        table.add_row(
+            connection.id,
+            connection.name,
+            connection.endpoint,
+            connection.auth,
+            connection.workspace.name or connection.workspace.type,
         )
-        settings_text += f"[magenta]Reasoning:[/magenta] {'Enabled' if settings.reasoning else 'Disabled'}"
-
-        console.print(
-            Panel.fit(
-                settings_text,
-                title="Voicebox App Configuration",
-                border_style="magenta",
-            )
-        )
-        return settings
-    except stardog.cloud.exceptions.StardogCloudException as e:
-        error_type = type(e).__name__
-        console.print(f"[red]Stardog Cloud Error ({error_type}): {e}[/red]")
-        return None
-    except Exception as e:
-        console.print(f"[red]Error: Could not retrieve app settings: {e}[/red]")
-        return None
+    console.print(table)
+    console.print("Run again with --connection-id and --database to ask questions.")
 
 
 def execute_sparql_query(
     sparql_query: str,
     database_name: str,
-    named_graphs: list,
     stardog_config: StardogConfig,
     console: Console,
 ) -> None:
@@ -132,10 +86,7 @@ def execute_sparql_query(
                 username=stardog_config.username,
                 password=stardog_config.password,
             ) as conn:
-                results = conn.select(
-                    sparql_query,
-                    default_graph_uri=named_graphs,
-                )
+                results = conn.select(sparql_query)
                 if results:
                     results = stardog.SelectQueryResult(results)
 
@@ -175,9 +126,8 @@ def display_query_results(results, console: Console) -> None:
 
 
 def run_interactive_session(
-    voicebox: VoiceboxApp,
-    settings: VoiceboxAppSettings,
-    config: AppConfig,
+    api: ApiV2,
+    stardog_config: StardogConfig,
     conversation_id: Optional[str],
     console: Console,
 ) -> None:
@@ -202,7 +152,7 @@ def run_interactive_session(
 
             # Ask Voicebox
             with console.status("[bold green]Asking Voicebox...", spinner="dots"):
-                answer = voicebox.ask(question, conversation_id=conversation_id)
+                answer = api.ask(question, conversation_id=conversation_id)
 
                 if not conversation_id and answer.conversation_id:
                     console.print(
@@ -231,9 +181,8 @@ def run_interactive_session(
                 # Execute using direct Stardog connection (requires your configuration)
                 execute_sparql_query(
                     answer.sparql_query,
-                    settings.database,
-                    settings.named_graphs,
-                    config.stardog,
+                    api.target.database,
+                    stardog_config,
                     console,
                 )
 
@@ -253,7 +202,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Interactive Voicebox example that demonstrates the two-step process: "
         "1) Use Voicebox to ask questions against your knowledge graph, "
-        "2) Use pystardog to execute the generated SPARQL query using the database settings from your Voicebox app configuration."
+        "2) Use pystardog to execute the generated SPARQL query using the same database."
     )
     parser.add_argument(
         "--conversation-id",
@@ -262,12 +211,25 @@ def main() -> None:
 
     # Voicebox configuration
     parser.add_argument(
-        "--app-api-token",
-        help="Voicebox API token (or set VOICEBOX_API_TOKEN env var)",
+        "--token",
+        default=os.getenv("VOICEBOX_API_TOKEN"),
+        help="User API token (or set VOICEBOX_API_TOKEN env var)",
     )
     parser.add_argument(
-        "--client-id",
-        help="Voicebox client ID to identify the user (or set VOICEBOX_CLIENT_ID env var, default: pystardog-example)",
+        "--connection-id",
+        default=os.getenv("VOICEBOX_CONNECTION_ID"),
+        help="Connection to ask about (or set VOICEBOX_CONNECTION_ID env var). "
+        "If not provided, your connections are listed.",
+    )
+    parser.add_argument(
+        "--database",
+        default=os.getenv("VOICEBOX_DATABASE"),
+        help="Database to ask about (or set VOICEBOX_DATABASE env var)",
+    )
+    parser.add_argument(
+        "--model",
+        default=os.getenv("VOICEBOX_MODEL"),
+        help="Model to use, if the database has several (or set VOICEBOX_MODEL env var)",
     )
 
     # Stardog configuration
@@ -288,15 +250,12 @@ def main() -> None:
     )
 
     args = parser.parse_args()
+    if not args.token:
+        parser.error("--token or the VOICEBOX_API_TOKEN env var is required")
+    if args.connection_id and not args.database:
+        parser.error("--connection-id needs --database")
 
     console = Console()
-
-    # Get configuration from CLI args or environment
-    try:
-        config = get_configuration(args)
-    except ValueError as e:
-        console.print(f"[red]Configuration Error: {e}[/red]")
-        return
 
     console.print(
         Panel.fit(
@@ -305,21 +264,25 @@ def main() -> None:
         )
     )
 
-    # Connect to Stardog Cloud and initialize Voicebox app
     with stardog.cloud.Client() as client:
-        voicebox = client.voicebox_app(
-            app_api_token=config.voicebox.app_api_token,
-            client_id=config.voicebox.client_id,
-        )
-
-        # Display app configuration and get settings
-        settings = display_app_settings(voicebox, console)
-        if not settings:
+        if not args.connection_id:
+            try:
+                display_connections(client.api_v2(token=args.token), console)
+            except stardog.cloud.exceptions.StardogCloudException as e:
+                error_type = type(e).__name__
+                console.print(f"[red]Stardog Cloud Error ({error_type}): {e}[/red]")
             return
 
-        # Run interactive session
+        target = VoiceboxTarget(
+            connection_id=args.connection_id,
+            database=args.database,
+            model=args.model,
+        )
         run_interactive_session(
-            voicebox, settings, config, args.conversation_id, console
+            client.api_v2(token=args.token, target=target),
+            get_stardog_config(args),
+            args.conversation_id,
+            console,
         )
 
 

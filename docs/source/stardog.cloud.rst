@@ -131,6 +131,15 @@ stardog.cloud.client
     :show-inheritance:
     :special-members: __init__
 
+stardog.cloud.api_v2
+============================
+
+.. automodule:: stardog.cloud.api_v2
+    :members:
+    :undoc-members:
+    :show-inheritance:
+    :special-members: __init__
+
 stardog.cloud.voicebox
 ============================
 
