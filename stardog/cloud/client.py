@@ -175,7 +175,7 @@ class Client(BaseClient):
             yield response
 
     def voicebox_app(
-        self, app_api_token: str, client_id: str | None = None
+        self, app_api_token: str, client_id: Optional[str] = None
     ) -> VoiceboxApp:
         """Initialize the Voicebox app."""
         return VoiceboxApp(
@@ -278,7 +278,7 @@ class AsyncClient(BaseClient):
             yield response
 
     def voicebox_app(
-        self, app_api_token: str, client_id: str | None = None
+        self, app_api_token: str, client_id: Optional[str] = None
     ) -> VoiceboxApp:
         """Initialize the Voicebox app."""
         return VoiceboxApp(
