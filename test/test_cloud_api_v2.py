@@ -117,6 +117,29 @@ class TestVoiceboxTarget:
         with pytest.raises(ValidationError, match="frozen"):
             HR.database = "sales"
 
+    def test_copy_changes_only_the_given_fields(self):
+        before = SALES.model_dump()
+        copy = SALES.model_copy(update={"reasoning": True})
+        assert copy.model_dump() == {**before, "reasoning": True}
+        assert SALES.model_dump() == before
+
+    @pytest.mark.parametrize("target", [SALES, HR])
+    def test_copy_without_changes(self, target):
+        copy = target.model_copy()
+        assert copy == target
+        assert copy.model_fields_set == target.model_fields_set
+
+    @pytest.mark.parametrize(
+        "update, message",
+        [
+            ({"named_graph": ["urn:graph:hr"]}, "named_graph"),
+            ({"connection_id": None}, "connection_id"),
+        ],
+    )
+    def test_copy_rejects_invalid_changes(self, update, message):
+        with pytest.raises(ValidationError, match=message):
+            SALES.model_copy(update=update)
+
 
 class TestQuestions:
     @each_question_method

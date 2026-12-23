@@ -4,9 +4,11 @@ import contextlib
 import datetime
 from typing import (
     TYPE_CHECKING,
+    Any,
     AsyncIterator,
     Iterator,
     List,
+    Mapping,
     Optional,
     cast,
 )
@@ -25,8 +27,7 @@ class VoiceboxTarget(BaseModel):
     named graphs and reasoning to use there.
 
     A target cannot be changed. To get a variation of one, use
-    ``target.model_copy(update={"reasoning": True})``. Check the spelling there: pydantic
-    silently drops a field name it does not know.
+    ``target.model_copy(update={"reasoning": True})``.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -41,6 +42,13 @@ class VoiceboxTarget(BaseModel):
     """The named graphs to query. The server uses all local graphs, which leaves out virtual graphs, if not set."""
     reasoning: Optional[bool] = None
     """Whether to query with reasoning. The server uses reasoning if not set."""
+
+    def model_copy(
+        self, *, update: Optional[Mapping[str, Any]] = None, deep: bool = False
+    ) -> VoiceboxTarget:
+        """Copy the target with some fields changed. Unlike in other pydantic models, the
+        changes are validated, so a misspelled field is an error."""
+        return type(self)(**{**self.model_dump(exclude_unset=True), **(update or {})})
 
 
 class CloudToken(BaseModel):
