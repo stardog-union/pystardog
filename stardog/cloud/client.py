@@ -7,6 +7,7 @@ from typing import Awaitable, Optional, Union
 
 import httpx
 
+from .api_v2 import ApiV2, VoiceboxTarget
 from .exceptions import _API_STATUS_EXCEPTIONS, StardogCloudException
 from .voicebox import VoiceboxApp
 
@@ -60,6 +61,22 @@ class BaseClient(ABC):
     def voicebox_app(self, app_api_token: str, client_id: Optional[str] = None):
         """Initialize the Voicebox app."""
         pass
+
+    def api_v2(
+        self,
+        token: str,
+        *,
+        target: Optional[VoiceboxTarget] = None,
+        client_id: Optional[str] = None,
+    ) -> ApiV2:
+        """
+        Use version 2 of the Stardog Cloud API.
+
+        :param token: a user API token, or on Launchpad an access token from your identity provider
+        :param target: where questions run, unless a call is given its own target
+        :param client_id: optional label for the end user. Launchpad passes it on to Voicebox; Stardog Cloud ignores it.
+        """
+        return ApiV2(client=self, token=token, target=target, client_id=client_id)
 
     def _handle_response(self, response: httpx.Response) -> httpx.Response:
         """

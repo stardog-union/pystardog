@@ -87,7 +87,60 @@ class VoiceboxAnswer(BaseModel):
         )
 
 
-class VoiceboxApp:
+class _VoiceboxBase:
+    """What the v1 and v2 Voicebox classes share."""
+
+    client: BaseClient
+
+    async def _ensure_response(self, response: ResponseType) -> httpx.Response:
+        """Helper method to handle both sync and async responses"""
+        if isinstance(response, Awaitable):
+            return await response
+        return response
+
+    def _resolve_stream_timeout(self) -> httpx.Timeout:
+        """Resolve the effective timeout for streaming requests.
+
+        Priority: client-level timeout (if explicitly set) > 300s default.
+        """
+        if self.client._timeout is not None:
+            effective = self.client._timeout
+        else:
+            effective = _STREAM_DEFAULT_TIMEOUT
+        return httpx.Timeout(effective, connect=self.client._DEFAULT_TIMEOUT)
+
+    def _parse_ndjson_line(self, data: dict) -> VoiceboxAnswer:
+        """Parse an NDJSON line into a VoiceboxAnswer, using the same mapping as ask()."""
+        return VoiceboxAnswer(
+            content=data.get("result", ""),
+            message_id=data.get("message_id"),
+            conversation_id=data.get("conversation_id"),
+            actions=data.get("actions", []),
+            pending=data.get("pending"),
+        )
+
+    def _iter_ndjson(self, response: httpx.Response) -> Iterator[VoiceboxAnswer]:
+        """Parse NDJSON lines from an httpx streaming response."""
+        for line in response.iter_lines():
+            line = line.strip()
+            if not line:
+                continue
+            data = json_module.loads(line)
+            yield self._parse_ndjson_line(data)
+
+    async def _aiter_ndjson(
+        self, response: httpx.Response
+    ) -> AsyncIterator[VoiceboxAnswer]:
+        """Parse NDJSON lines from an async httpx streaming response."""
+        async for line in response.aiter_lines():
+            line = line.strip()
+            if not line:
+                continue
+            data = json_module.loads(line)
+            yield self._parse_ndjson_line(data)
+
+
+class VoiceboxApp(_VoiceboxBase):
     """The Voicebox App created in the Stardog Cloud Portal."""
 
     def __init__(
@@ -133,12 +186,6 @@ class VoiceboxApp:
                 raise ValueError(
                     f"conversation_id must be a valid UUID format, got: {conversation_id}"
                 )
-
-    async def _ensure_response(self, response: ResponseType) -> httpx.Response:
-        """Helper method to handle both sync and async responses"""
-        if isinstance(response, Awaitable):
-            return await response
-        return response
 
     def settings(self) -> VoiceboxAppSettings:
         """
@@ -369,17 +416,6 @@ class VoiceboxApp:
             actions=data.get("actions", []),
         )
 
-    def _resolve_stream_timeout(self) -> httpx.Timeout:
-        """Resolve the effective timeout for streaming requests.
-
-        Priority: client-level timeout (if explicitly set) > 300s default.
-        """
-        if self.client._timeout is not None:
-            effective = self.client._timeout
-        else:
-            effective = _STREAM_DEFAULT_TIMEOUT
-        return httpx.Timeout(effective, connect=self.client._DEFAULT_TIMEOUT)
-
     @contextlib.contextmanager
     def stream_ask(
         self,
@@ -472,33 +508,3 @@ class VoiceboxApp:
             timeout=self._resolve_stream_timeout(),
         ) as response:
             yield self._aiter_ndjson(response)
-
-    def _parse_ndjson_line(self, data: dict) -> VoiceboxAnswer:
-        """Parse an NDJSON line into a VoiceboxAnswer, using the same mapping as ask()."""
-        return VoiceboxAnswer(
-            content=data.get("result", ""),
-            message_id=data.get("message_id"),
-            conversation_id=data.get("conversation_id"),
-            actions=data.get("actions", []),
-            pending=data.get("pending"),
-        )
-
-    def _iter_ndjson(self, response: httpx.Response) -> Iterator[VoiceboxAnswer]:
-        """Parse NDJSON lines from an httpx streaming response."""
-        for line in response.iter_lines():
-            line = line.strip()
-            if not line:
-                continue
-            data = json_module.loads(line)
-            yield self._parse_ndjson_line(data)
-
-    async def _aiter_ndjson(
-        self, response: httpx.Response
-    ) -> AsyncIterator[VoiceboxAnswer]:
-        """Parse NDJSON lines from an async httpx streaming response."""
-        async for line in response.aiter_lines():
-            line = line.strip()
-            if not line:
-                continue
-            data = json_module.loads(line)
-            yield self._parse_ndjson_line(data)
