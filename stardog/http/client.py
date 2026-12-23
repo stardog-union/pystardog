@@ -1,8 +1,46 @@
+import socket
+import sys
+
 import requests
+import requests.adapters
 import requests.auth
 import requests_toolbelt.multipart as multipart
+from urllib3.connection import HTTPConnection
 
 from .. import exceptions as exceptions
+
+
+def _keepalive_socket_options(idle=30, interval=10, count=12):
+    # macOS calls the idle time TCP_KEEPALIVE, which Python only exports from 3.10
+    if sys.platform == "darwin":
+        idle_option = getattr(socket, "TCP_KEEPALIVE", 0x10)
+    else:
+        idle_option = getattr(socket, "TCP_KEEPIDLE", None)
+
+    tcp_options = [
+        (idle_option, idle),
+        (getattr(socket, "TCP_KEEPINTVL", None), interval),
+        (getattr(socket, "TCP_KEEPCNT", None), count),
+    ]
+    return (
+        HTTPConnection.default_socket_options
+        + [(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)]
+        + [
+            (socket.IPPROTO_TCP, opt, val)
+            for opt, val in tcp_options
+            if opt is not None
+        ]
+    )
+
+
+class _KeepAliveAdapter(requests.adapters.HTTPAdapter):
+    def init_poolmanager(self, *args, **kwargs):
+        kwargs["socket_options"] = _keepalive_socket_options()
+        super().init_poolmanager(*args, **kwargs)
+
+    def proxy_manager_for(self, proxy, **kwargs):
+        kwargs["socket_options"] = _keepalive_socket_options()
+        return super().proxy_manager_for(proxy, **kwargs)
 
 
 class Client:
@@ -31,6 +69,8 @@ class Client:
 
         if session is None:
             self.session = requests.Session()
+            self.session.mount("http://", _KeepAliveAdapter())
+            self.session.mount("https://", _KeepAliveAdapter())
         elif isinstance(session, requests.Session):
             # allows using e.g. proxy configuration defined explicitly
             # besides standard environment variables like http_proxy, https_proxy, no_proxy and curl_ca_bundle
