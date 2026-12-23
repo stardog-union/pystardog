@@ -6,6 +6,7 @@ from types import TracebackType
 from typing import Awaitable, Optional, Union
 
 import httpx
+from typing_extensions import deprecated
 
 from .api_v2 import ApiV2, VoiceboxTarget
 from .exceptions import _API_STATUS_EXCEPTIONS, StardogCloudException
@@ -58,8 +59,19 @@ class BaseClient(ABC):
         pass
 
     @abstractmethod
+    @deprecated(
+        "Voicebox app keys are deprecated. Use client.api_v2() with a user API token.",
+        category=None,
+    )
     def voicebox_app(self, app_api_token: str, client_id: Optional[str] = None):
-        """Initialize the Voicebox app."""
+        """Initialize the Voicebox app.
+
+        .. deprecated:: 0.23.0
+            Voicebox app keys are being retired. Use :obj:`api_v2` with a user API token.
+
+        :param app_api_token: the Voicebox app API token
+        :param client_id: a unique identifier to specify the identity of the Voicebox user
+        """
         pass
 
     def api_v2(
@@ -127,8 +139,9 @@ class Client(BaseClient):
         :caption: Use ``with stardog.cloud.Client()`` if you want a context-managed client
 
         >>> with stardog.cloud.Client() as client:
-        >>>     voicebox = client.voicebox_app(app_api_token="my-secret-token", client_id="some-id")
-        >>>     answer = voicebox.ask(question="Who produced the most cars in 2023?")
+        >>>     target = VoiceboxTarget(connection_id="some-id", database="cars")
+        >>>     api = client.api_v2(token="my-secret-token", target=target)
+        >>>     answer = api.ask("Who produced the most cars in 2023?")
 
     .. code-block:: python
         :caption: Alternatively, use ``client.close()`` if you want to close a client explicitly:
@@ -202,12 +215,26 @@ class Client(BaseClient):
                 response.read()
             yield self._handle_response(response)
 
+    @deprecated(
+        "Voicebox app keys are deprecated. Use client.api_v2() with a user API token.",
+        category=None,
+    )
     def voicebox_app(
         self, app_api_token: str, client_id: Optional[str] = None
     ) -> VoiceboxApp:
-        """Initialize the Voicebox app."""
+        """Initialize the Voicebox app.
+
+        .. deprecated:: 0.23.0
+            Voicebox app keys are being retired. Use :obj:`api_v2` with a user API token.
+
+        :param app_api_token: the Voicebox app API token
+        :param client_id: a unique identifier to specify the identity of the Voicebox user
+        """
         return VoiceboxApp(
-            client=self, app_api_token=app_api_token, client_id=client_id
+            client=self,
+            app_api_token=app_api_token,
+            client_id=client_id,
+            _stacklevel=3,
         )
 
 
@@ -219,8 +246,9 @@ class AsyncClient(BaseClient):
         :caption: Use ``async with stardog.cloud.AsyncClient()`` if you want a context-managed client
 
         >>> async with stardog.cloud.AsyncClient() as client:
-        >>>     voicebox = client.voicebox_app(app_api_token="my-secret-token", client_id="some-id")
-        >>>     answer = await voicebox.async_ask(question="Who produced the most cars in 2023?")
+        >>>     target = VoiceboxTarget(connection_id="some-id", database="cars")
+        >>>     api = client.api_v2(token="my-secret-token", target=target)
+        >>>     answer = await api.async_ask("Who produced the most cars in 2023?")
 
     .. code-block:: python
         :caption: Alternatively, use ``await client.aclose()`` if you want to close a client explicitly.
@@ -295,10 +323,24 @@ class AsyncClient(BaseClient):
                 await response.aread()
             yield self._handle_response(response)
 
+    @deprecated(
+        "Voicebox app keys are deprecated. Use client.api_v2() with a user API token.",
+        category=None,
+    )
     def voicebox_app(
         self, app_api_token: str, client_id: Optional[str] = None
     ) -> VoiceboxApp:
-        """Initialize the Voicebox app."""
+        """Initialize the Voicebox app.
+
+        .. deprecated:: 0.23.0
+            Voicebox app keys are being retired. Use :obj:`api_v2` with a user API token.
+
+        :param app_api_token: the Voicebox app API token
+        :param client_id: a unique identifier to specify the identity of the Voicebox user
+        """
         return VoiceboxApp(
-            client=self, app_api_token=app_api_token, client_id=client_id
+            client=self,
+            app_api_token=app_api_token,
+            client_id=client_id,
+            _stacklevel=3,
         )

@@ -1,4 +1,6 @@
+import inspect
 import json
+import warnings
 from contextlib import asynccontextmanager, contextmanager
 from unittest.mock import MagicMock
 
@@ -7,6 +9,7 @@ import pytest
 import respx
 
 from stardog.cloud.client import AsyncClient, Client
+from stardog.cloud.client import BaseClient
 from stardog.cloud.voicebox import VoiceboxApp
 
 
@@ -639,3 +642,51 @@ class TestV1RequestUnchanged:
             else:
                 await result
         _assert_v1_request(route, auth_override)
+
+
+class TestV1Deprecation:
+    """Each way to construct a VoiceboxApp warns once, at the line that did it"""
+
+    @pytest.mark.parametrize(
+        "construct",
+        [
+            lambda: VoiceboxApp(Client(), "app-key", "me"),
+            lambda: Client().voicebox_app("app-key", "me"),
+            lambda: AsyncClient().voicebox_app("app-key", "me"),
+        ],
+        ids=["VoiceboxApp", "Client.voicebox_app", "AsyncClient.voicebox_app"],
+    )
+    def test_warns_once_at_the_callers_line(self, construct):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            construct()
+
+        assert [w.category for w in caught] == [DeprecationWarning]
+        assert "client.api_v2()" in str(caught[0].message)
+        assert "voicebox-v2-migration" in str(caught[0].message)
+        assert caught[0].filename == __file__
+        assert caught[0].lineno == construct.__code__.co_firstlineno
+
+    @respx.mock
+    def test_methods_do_not_warn(self):
+        with Client() as client:
+            respx.post(f"{client.base_url}/v1/voicebox/ask").mock(
+                return_value=httpx.Response(200, json=V1_ANSWER)
+            )
+            app = client.voicebox_app("app-key", "me")
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                app.ask("How many?")
+
+    @pytest.mark.parametrize(
+        "item",
+        [
+            VoiceboxApp,
+            BaseClient.voicebox_app,
+            Client.voicebox_app,
+            AsyncClient.voicebox_app,
+        ],
+    )
+    def test_is_marked_for_editors_and_type_checkers(self, item):
+        assert "client.api_v2()" in item.__deprecated__
+        assert ".. deprecated:: 0.23.0" in inspect.getdoc(item)

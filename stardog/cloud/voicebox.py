@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import json as json_module
 import uuid
+import warnings
 from typing import (
     TYPE_CHECKING,
     AsyncIterator,
@@ -18,12 +19,17 @@ if TYPE_CHECKING:
 
 import httpx
 from pydantic import BaseModel, Field, computed_field, ConfigDict
+from typing_extensions import deprecated
 
 _STREAM_DEFAULT_TIMEOUT = 300.0
 
 
 class VoiceboxAppSettings(BaseModel):
-    """Voicebox App settings. Some settings can be edited in the Stardog Cloud Portal."""
+    """Voicebox App settings. Some settings can be edited in the Stardog Cloud Portal.
+
+    .. deprecated:: 0.23.0
+        The v2 API has no Voicebox apps. Use :class:`stardog.cloud.api_v2.VoiceboxTarget`.
+    """
 
     name: str
     """name of the Voicebox App"""
@@ -140,20 +146,40 @@ class _VoiceboxBase:
             yield self._parse_ndjson_line(data)
 
 
+# Only a marker for editors and type checkers, which need the message to be a literal.
+# The warning itself is in __init__.
+@deprecated(
+    "Voicebox app keys are deprecated. Use client.api_v2() with a user API token.",
+    category=None,
+)
 class VoiceboxApp(_VoiceboxBase):
-    """The Voicebox App created in the Stardog Cloud Portal."""
+    """The Voicebox App created in the Stardog Cloud Portal.
+
+    .. deprecated:: 0.23.0
+        Voicebox app keys are being retired. Use
+        :obj:`stardog.cloud.client.BaseClient.api_v2` with a user API token. See the
+        `migration guide <https://docs.stardog.com/voicebox/voicebox-v2-migration/>`_.
+    """
 
     def __init__(
         self,
         client: BaseClient,
         app_api_token: str,
         client_id: Optional[str] = None,
+        *,
+        _stacklevel: int = 2,
     ):
         """
         :param client: the Stardog Cloud API Client
         :param app_api_token: the Voicebox app API token from Stardog Cloud
         :param client_id: a unique identifier to specify the identity of the Voicebox user
         """
+        warnings.warn(
+            "Voicebox app keys are deprecated. Use client.api_v2() with a user API "
+            "token. See https://docs.stardog.com/voicebox/voicebox-v2-migration/",
+            DeprecationWarning,
+            stacklevel=_stacklevel,
+        )
         self.app_api_token = app_api_token
         self.client = client
         self.client_id = client_id
