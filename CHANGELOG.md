@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Long-running operations no longer hang when a NAT or firewall drops the idle
+  connection.** The default session now enables TCP keepalive, which keeps the
+  connection open while the server works (PLAT-8180,
+  [#220](https://github.com/stardog-union/pystardog/pull/220)).
+
+  If the connection does die, the call now raises a `requests` exception, usually
+  `ReadTimeout`, after about 150 seconds instead of waiting forever. The operation
+  may still be running or may have completed on the server, so check before
+  retrying.
+
+  Sessions passed in by the caller are unchanged and need keepalive enabled
+  separately. Keepalive does not extend a load balancer's own HTTP idle timeout.
+
 ## [0.22.0] - 2026-11-09
 
 ### Changed
