@@ -47,6 +47,7 @@ dev = [
     "respx==0.22.0",
     "flake8==7.1.1",
     "tox==4.2.6",
+    "virtualenv<21.16",  # later versions cannot create Python 3.9 environments
 ]
 docs = [
     "Sphinx==6.2.1",
@@ -106,8 +107,8 @@ legacy_tox_ini = """
 envlist = py3{13,12,11,10,9}
 
 [testenv]
-deps = -e {toxinidir}[dev]
-commands = pytest -s test/test_import.py test/test_star_import.py test/test_admin_basic.py test/test_connection.py test/test_server_admin.py test/test_unit.py test/test_utils.py
+deps = -e {toxinidir}[dev,cloud]
+commands = pytest -s test/test_import.py test/test_star_import.py test/test_admin_basic.py test/test_connection.py test/test_server_admin.py test/test_unit.py test/test_utils.py test/test_cloud_client.py test/test_cloud_voicebox.py test/test_cloud_api_v2.py
 
 [testenv:cluster]
 deps = -e {toxinidir}[dev]
