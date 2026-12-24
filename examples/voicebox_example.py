@@ -37,6 +37,10 @@ import stardog.cloud.exceptions
 import stardog.exceptions
 from stardog.cloud.api_v2 import ApiV2, VoiceboxTarget
 
+# What Voicebox queries when the target has no named graphs. Without it, Stardog only
+# looks at the default graph.
+ALL_LOCAL_GRAPHS = "tag:stardog:api:context:local"
+
 
 @dataclass
 class StardogConfig:
@@ -75,20 +79,25 @@ def display_connections(api: ApiV2, console: Console) -> None:
 
 def execute_sparql_query(
     sparql_query: str,
-    database_name: str,
+    target: VoiceboxTarget,
     stardog_config: StardogConfig,
     console: Console,
 ) -> None:
     """Execute SPARQL query using direct Stardog connection."""
+    graphs = target.named_graphs or [ALL_LOCAL_GRAPHS]
     try:
         with console.status("[bold blue]Executing query...", spinner="dots"):
             with stardog.Connection(
-                database_name,
+                target.database,
                 endpoint=stardog_config.endpoint,
                 username=stardog_config.username,
                 password=stardog_config.password,
             ) as conn:
-                results = conn.select(sparql_query)
+                results = conn.select(
+                    sparql_query,
+                    default_graph_uri=graphs,
+                    named_graph_uri=graphs,  # for GRAPH patterns in the query
+                )
                 if results:
                     results = stardog.SelectQueryResult(results)
 
@@ -183,7 +192,7 @@ def run_interactive_session(
                 # Execute using direct Stardog connection (requires your configuration)
                 execute_sparql_query(
                     answer.sparql_query,
-                    api.target.database,
+                    api.target,
                     stardog_config,
                     console,
                 )
