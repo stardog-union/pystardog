@@ -55,6 +55,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`stardog.cloud` can be imported on Python 3.9.** Two method signatures
   used the `str | None` syntax, which needs Python 3.10 (VET-8089).
 
+- **Some Stardog Cloud errors no longer end in an `AttributeError`.** An error
+  response whose JSON was not an object now raises a `StardogCloudException` like
+  any other error (VET-8089).
+
 ## [0.22.0] - 2026-11-09
 
 ### Changed

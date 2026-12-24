@@ -105,6 +105,8 @@ class BaseClient(ABC):
                 error_data = {"message": response.text}
                 if status_code == 404 and self._is_v2_request(response.request):
                     error_data = {"message": _NO_V2_API_MESSAGE}
+            if not isinstance(error_data, dict):
+                error_data = {"message": response.text}
 
             msg = error_data.get("message", "") or error_data.get("detail")
 

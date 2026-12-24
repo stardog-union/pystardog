@@ -509,6 +509,14 @@ class TestV2Errors:
 
         assert _get_error(page, path, base_url).message == "<html>Oops</html>"
 
+    @pytest.mark.parametrize("path", ["/v1/app", "/v2/whoami"])
+    @pytest.mark.parametrize("body", ['["down"]', '"down"', "5", "null"])
+    def test_json_error_that_is_not_an_object(self, path, body):
+        error = _get_error(httpx.Response(502, text=body), path)
+
+        assert error.message == body
+        assert error.status_code == 502
+
     @respx.mock
     def test_stream_error_has_the_v2_fields(self):
         body = {"code": "rate_limited", "message": "Too many.", "details": V2_DETAILS}

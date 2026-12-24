@@ -97,6 +97,8 @@ def execute_sparql_query(
                     sparql_query,
                     default_graph_uri=graphs,
                     named_graph_uri=graphs,  # for GRAPH patterns in the query
+                    reasoning=target.reasoning is not False,  # on by default
+                    schema=target.model,
                 )
                 if results:
                     results = stardog.SelectQueryResult(results)
@@ -171,6 +173,12 @@ def run_interactive_session(
                     )
 
                 conversation_id = answer.conversation_id
+
+            if answer.success is False:
+                console.print(
+                    f"\n[red]Voicebox failed: {escape(answer.content)}[/red]\n"
+                )
+                continue
 
             # Display answer
             console.print(f"\n[bold green]Answer:[/bold green] ", end="")

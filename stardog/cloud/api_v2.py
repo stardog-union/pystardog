@@ -111,7 +111,9 @@ class ApiV2Answer(VoiceboxAnswer):
 
     success: Optional[bool] = None
     """``False`` if Voicebox failed to answer. ``content`` then holds an error message
-    instead of an answer; no exception is raised."""
+    instead of an answer; no exception is raised. ``True`` only means that nothing failed:
+    Voicebox may still not have found an answer, and stream events before the last one have
+    it too."""
 
 
 class ApiV2(_VoiceboxBase):
@@ -299,8 +301,8 @@ class ApiV2(_VoiceboxBase):
         without running it.
 
         Takes the same parameters as :obj:`stardog.cloud.api_v2.ApiV2.ask`, but the server
-        currently does not use the named graphs, the reasoning or the earlier questions
-        of the conversation for this.
+        may not use the named graphs, the reasoning or the earlier questions of the
+        conversation for this.
         """
         response = self.client._post(
             "/v2/voicebox/generate-query",

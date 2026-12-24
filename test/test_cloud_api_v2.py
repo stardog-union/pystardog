@@ -191,12 +191,17 @@ class TestQuestions:
     def test_pinned_target_is_sent_on_a_follow_up(self, run, method, path):
         route = mock_answer(path)
 
-        run(method, "And in 2025?", conversation_id=CONVERSATION_ID, api={"target": HR})
+        run(
+            method,
+            "And in 2025?",
+            conversation_id=CONVERSATION_ID,
+            api={"target": SALES},
+        )
 
         assert sent_body(route) == {
             "query": "And in 2025?",
             "conversation_id": CONVERSATION_ID,
-            **HR_BODY,
+            **SALES_BODY,
         }
 
     @each_question_method
