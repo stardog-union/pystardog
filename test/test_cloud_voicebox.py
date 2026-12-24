@@ -19,10 +19,10 @@ def _make_ndjson_lines(events):
 
 
 def _make_mock_stream_response(ndjson_dicts):
-    """Create a mock response whose iter_lines() yields NDJSON strings."""
+    """Create a mock response whose iter_text() yields NDJSON lines."""
     lines = _make_ndjson_lines(ndjson_dicts)
     mock_response = MagicMock()
-    mock_response.iter_lines.return_value = iter(lines)
+    mock_response.iter_text.return_value = (f"{line}\n" for line in lines)
     mock_response.is_error = False
     mock_response.status_code = 200
     return mock_response
@@ -35,10 +35,10 @@ async def _async_iter(items):
 
 
 def _make_async_mock_stream_response(ndjson_dicts):
-    """Create a mock response whose aiter_lines() yields NDJSON strings asynchronously."""
+    """Create a mock response whose aiter_text() yields NDJSON lines asynchronously."""
     lines = _make_ndjson_lines(ndjson_dicts)
     mock_response = MagicMock()
-    mock_response.aiter_lines.return_value = _async_iter(lines)
+    mock_response.aiter_text.return_value = _async_iter([f"{line}\n" for line in lines])
     mock_response.is_error = False
     mock_response.status_code = 200
     return mock_response
@@ -362,7 +362,7 @@ class TestVoiceboxAppSync:
         """Test that blank NDJSON lines are skipped"""
         mock_response = MagicMock()
         lines = ["", json.dumps(SINGLE_NDJSON_EVENT[0]), "", "  "]
-        mock_response.iter_lines.return_value = iter(lines)
+        mock_response.iter_text.return_value = (f"{line}\n" for line in lines)
 
         @contextmanager
         def fake_stream_post(path, **kwargs):
@@ -586,6 +586,8 @@ def _assert_v1_request(route, conversation_id, auth_override):
     assert request.headers["Authorization"] == "Bearer app-key"
     assert request.headers["X-Client-Id"] == "me"
     assert request.headers.get("X-SD-Auth-Token") == auth_override
+    is_stream = request.url.path.endswith("stream/ask")
+    assert request.extensions["timeout"]["read"] == (300 if is_stream else 30)
 
 
 class TestV1RequestUnchanged:
@@ -654,6 +656,19 @@ class TestV1RequestUnchanged:
         _assert_v1_request(route, conversation_id, auth_override)
 
 
+@respx.mock
+def test_v1_stream_keeps_unusual_line_breaks():
+    """httpx's iter_lines() would split the answer at each of them"""
+    text = "one\u2028two\u2029three\u0085four"
+    body = json.dumps({**V1_ANSWER, "result": text}, ensure_ascii=False)
+    with Client() as client:
+        respx.post(f"{client.base_url}/v1/voicebox/stream/ask").mock(
+            return_value=httpx.Response(200, text=body + "\n")
+        )
+        with client.voicebox_app("app-key", "me").stream_ask("How many?") as stream:
+            assert [answer.content for answer in stream] == [text]
+
+
 class TestV1Deprecation:
     """Each way to construct a VoiceboxApp warns once, at the line that did it"""
 
@@ -671,7 +686,7 @@ class TestV1Deprecation:
             warnings.simplefilter("always")
             construct()
 
-        assert [w.category for w in caught] == [DeprecationWarning]
+        assert [w.category for w in caught] == [FutureWarning]
         assert "client.api_v2()" in str(caught[0].message)
         assert "voicebox-v2-migration" in str(caught[0].message)
         assert caught[0].filename == __file__

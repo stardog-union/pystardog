@@ -125,25 +125,33 @@ class _VoiceboxBase:
             pending=data.get("pending"),
         )
 
+    # Lines are split on line feeds only. httpx's iter_lines() also splits on characters
+    # such as U+2028, which can be part of an answer.
     def _iter_ndjson(self, response: httpx.Response) -> Iterator[VoiceboxAnswer]:
         """Parse NDJSON lines from an httpx streaming response."""
-        for line in response.iter_lines():
-            line = line.strip()
-            if not line:
-                continue
-            data = json_module.loads(line)
-            yield self._parse_ndjson_line(data)
+        rest = ""
+        for text in response.iter_text():
+            rest += text
+            if "\n" in text:
+                *lines, rest = rest.split("\n")
+                for line in filter(None, map(str.strip, lines)):
+                    yield self._parse_ndjson_line(json_module.loads(line))
+        if rest.strip():
+            yield self._parse_ndjson_line(json_module.loads(rest.strip()))
 
     async def _aiter_ndjson(
         self, response: httpx.Response
     ) -> AsyncIterator[VoiceboxAnswer]:
         """Parse NDJSON lines from an async httpx streaming response."""
-        async for line in response.aiter_lines():
-            line = line.strip()
-            if not line:
-                continue
-            data = json_module.loads(line)
-            yield self._parse_ndjson_line(data)
+        rest = ""
+        async for text in response.aiter_text():
+            rest += text
+            if "\n" in text:
+                *lines, rest = rest.split("\n")
+                for line in filter(None, map(str.strip, lines)):
+                    yield self._parse_ndjson_line(json_module.loads(line))
+        if rest.strip():
+            yield self._parse_ndjson_line(json_module.loads(rest.strip()))
 
 
 # Only a marker for editors and type checkers, which need the message to be a literal.
@@ -177,7 +185,7 @@ class VoiceboxApp(_VoiceboxBase):
         warnings.warn(
             "Voicebox app keys are deprecated. Use client.api_v2() with a user API "
             "token. See https://docs.stardog.com/voicebox/voicebox-v2-migration/",
-            DeprecationWarning,
+            FutureWarning,  # a DeprecationWarning is hidden unless __main__ causes it
             stacklevel=_stacklevel,
         )
         self.app_api_token = app_api_token
