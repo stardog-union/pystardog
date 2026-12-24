@@ -111,6 +111,20 @@ class EndlessStream(httpx.SyncByteStream, httpx.AsyncByteStream):
         self.closed = True
 
 
+class ChunkedStream(httpx.SyncByteStream, httpx.AsyncByteStream):
+    """A streamed answer that arrives in the given chunks"""
+
+    def __init__(self, chunks):
+        self.chunks = chunks
+
+    def __iter__(self):
+        yield from self.chunks
+
+    async def __aiter__(self):
+        for chunk in self.chunks:
+            yield chunk
+
+
 def mock_answer(path):
     return respx.post(f"{BASE_URL}{path}").mock(
         return_value=httpx.Response(200, json=ANSWER)
@@ -365,6 +379,25 @@ class TestQuestions:
         assert [event.pending for event in events] == [True, True, False]
         # Longer than for the other calls, as on v1
         assert route.calls.last.request.extensions["timeout"]["read"] == 300
+
+    @pytest.mark.parametrize("size", [1, 7, 4096])
+    @pytest.mark.parametrize("end", ["", "\n", "\r\n\n"])
+    @respx.mock
+    def test_stream_only_splits_on_line_feeds(self, run, size, end):
+        """Whatever the size of the chunks and however the stream ends"""
+        text = "one\u2028two\u2029three\u0085four \U0001f600"
+        lines = [{**ANSWER, "pending": True}, {**ANSWER, "result": text}]
+        body = "\n".join(json.dumps(line, ensure_ascii=False) for line in lines)
+        body = (body + end).encode()
+        chunks = [body[i : i + size] for i in range(0, len(body), size)]
+        respx.post(f"{BASE_URL}/v2/voicebox/stream/ask").mock(
+            return_value=httpx.Response(200, stream=ChunkedStream(chunks))
+        )
+
+        events = run("stream_ask", "How many?")
+
+        assert [event.pending for event in events] == [True, False]
+        assert events[-1].content == text
 
     @respx.mock
     def test_leaving_a_stream_early_closes_it(self):

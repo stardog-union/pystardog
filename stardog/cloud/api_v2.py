@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import json
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -199,6 +200,28 @@ class ApiV2(_VoiceboxBase):
         answer = super()._parse_ndjson_line(data)
         return ApiV2Answer(**dict(answer), success=data.get("success"))
 
+    # Lines are split on line feeds only. httpx's iter_lines() also splits on characters
+    # such as U+2028, which can be part of an answer.
+    def _iter_ndjson(self, response: httpx.Response) -> Iterator[ApiV2Answer]:
+        rest = b""
+        for chunk in response.iter_bytes():
+            *lines, rest = (rest + chunk).split(b"\n")
+            for line in filter(bytes.strip, lines):
+                yield self._parse_ndjson_line(json.loads(line))
+        if rest.strip():
+            yield self._parse_ndjson_line(json.loads(rest))
+
+    async def _aiter_ndjson(
+        self, response: httpx.Response
+    ) -> AsyncIterator[ApiV2Answer]:
+        rest = b""
+        async for chunk in response.aiter_bytes():
+            *lines, rest = (rest + chunk).split(b"\n")
+            for line in filter(bytes.strip, lines):
+                yield self._parse_ndjson_line(json.loads(line))
+        if rest.strip():
+            yield self._parse_ndjson_line(json.loads(rest))
+
     def whoami(self) -> CloudUser:
         """
         Returns the user the token belongs to, and when the token expires.
@@ -376,7 +399,7 @@ class ApiV2(_VoiceboxBase):
                 stardog_auth_token_override,
             ),
         ) as response:
-            yield cast(Iterator[ApiV2Answer], self._iter_ndjson(response))
+            yield self._iter_ndjson(response)
 
     @contextlib.asynccontextmanager
     async def async_stream_ask(
@@ -406,4 +429,4 @@ class ApiV2(_VoiceboxBase):
                 stardog_auth_token_override,
             ),
         ) as response:
-            yield cast(AsyncIterator[ApiV2Answer], self._aiter_ndjson(response))
+            yield self._aiter_ndjson(response)
