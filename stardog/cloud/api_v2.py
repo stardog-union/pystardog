@@ -26,7 +26,8 @@ class VoiceboxTarget(BaseModel):
     """Where a question runs: a connection and database, and optionally the model,
     named graphs and reasoning to use there.
 
-    A target cannot be changed. To get a variation of one, use
+    The fields of a target cannot be reassigned, and its ``named_graphs`` list should not
+    be edited. To get a variation of a target, use
     ``target.model_copy(update={"reasoning": True})``.
     """
 
@@ -37,7 +38,7 @@ class VoiceboxTarget(BaseModel):
     database: str
     """The Stardog database to ask about"""
     model: Optional[str] = None
-    """The model within the Stardog database. The server uses ``default`` if not set."""
+    """The model within the Stardog database. The server uses ``default`` if not set. Servers that still use the older Voicebox service fail the question instead, so set it if you can."""
     named_graphs: Optional[List[str]] = None
     """The named graphs to query. The server uses all local graphs, which leaves out virtual graphs, if not set."""
     reasoning: Optional[bool] = None
@@ -115,6 +116,10 @@ class ApiV2(_VoiceboxBase):
     The target is sent with every question, also when continuing a conversation. A
     conversation keeps the connection and database it started with, so the server refuses a
     question whose target has different ones.
+
+    It does not keep the model, named graphs and reasoning. A follow-up that leaves out the
+    target, or has one with other settings, is answered with those other settings and no
+    error. To keep the settings of a conversation, use the same target for each question.
     """
 
     def __init__(
@@ -129,7 +134,7 @@ class ApiV2(_VoiceboxBase):
         :param client: the Stardog Cloud API Client
         :param token: a user API token, or on Launchpad an access token from your identity provider
         :param target: where questions run, unless a call is given its own target
-        :param client_id: optional label for the end user. Launchpad passes it on to Voicebox; Stardog Cloud ignores it.
+        :param client_id: optional label for the end user. Launchpad passes it on to Voicebox; Stardog Cloud ignores it. Unlike on v1, it does not keep the conversations of your users apart: they all belong to the account of the token, so keep track of who owns each ``conversation_id``.
         """
         self.client = client
         self.token = token
@@ -137,7 +142,9 @@ class ApiV2(_VoiceboxBase):
         self.client_id = client_id
 
     def _create_headers(self) -> dict:
-        return {"Authorization": f"Bearer {self.token}"}
+        # A line break, as when the token was read from a file, would make httpx raise an
+        # error that shows the token.
+        return {"Authorization": f"Bearer {self.token.strip()}"}
 
     def _create_question(
         self,
@@ -161,7 +168,7 @@ class ApiV2(_VoiceboxBase):
         if client_id:
             headers["X-Client-Id"] = client_id
         if stardog_auth_token_override:
-            headers["X-SD-Auth-Token"] = stardog_auth_token_override
+            headers["X-SD-Auth-Token"] = stardog_auth_token_override.strip()
 
         return {"json": body, "headers": headers}
 
@@ -230,9 +237,9 @@ class ApiV2(_VoiceboxBase):
 
         :param question: the question to ask Voicebox, e.g. ``"How many products were sold in 2024?"``
         :param conversation_id: the id of the conversation to continue. If not provided, a new conversation is started and its id is returned in the answer. Conversations started on v1 cannot be continued.
-        :param target: where to run this question, instead of the target given to ``client.api_v2()``. Starting a conversation needs one or the other.
+        :param target: where to run this question, instead of the target given to ``client.api_v2()``. Starting a conversation needs one or the other. To continue one with the same settings, use the same target.
         :param client_id: label for the end user, instead of the one given to ``client.api_v2()``
-        :param stardog_auth_token_override: optional bearer token for the Stardog server, for a connection whose ``auth`` is ``sso``
+        :param stardog_auth_token_override: optional bearer token for the Stardog server, used for this question instead of the credential of the connection. A connection whose ``auth`` is ``sso`` may need it.
         """
         response = self.client._post(
             "/v2/voicebox/ask",
@@ -285,7 +292,9 @@ class ApiV2(_VoiceboxBase):
         Ask Voicebox to generate a SPARQL query based on a natural language question,
         without running it.
 
-        Takes the same parameters as :obj:`stardog.cloud.api_v2.ApiV2.ask`.
+        Takes the same parameters as :obj:`stardog.cloud.api_v2.ApiV2.ask`, but the server
+        currently does not use the named graphs, the reasoning or the earlier questions
+        of the conversation for this.
         """
         response = self.client._post(
             "/v2/voicebox/generate-query",

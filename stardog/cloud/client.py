@@ -86,7 +86,7 @@ class BaseClient(ABC):
 
         :param token: a user API token, or on Launchpad an access token from your identity provider
         :param target: where questions run, unless a call is given its own target
-        :param client_id: optional label for the end user. Launchpad passes it on to Voicebox; Stardog Cloud ignores it.
+        :param client_id: optional label for the end user. Launchpad passes it on to Voicebox; Stardog Cloud ignores it. It does not keep the conversations of your users apart; see :class:`stardog.cloud.api_v2.ApiV2`.
         """
         return ApiV2(client=self, token=token, target=target, client_id=client_id)
 
@@ -108,11 +108,17 @@ class BaseClient(ABC):
 
             msg = error_data.get("message", "") or error_data.get("detail")
 
-            # Every v2 error has a code and v1 errors never do.
+            # Every v2 JSON error has a code and v1 errors never do.
             v2_fields = {}
             if error_data.get("code"):
                 v2_fields["code"] = error_data["code"]
-                v2_fields["details"] = error_data.get("details")
+                details = error_data.get("details")
+                if isinstance(details, list):
+                    v2_fields["details"] = [
+                        detail
+                        for detail in details
+                        if isinstance(detail, dict) and "field" in detail
+                    ]
                 retry_after = response.headers.get("Retry-After", "")
                 if status_code == 429 and retry_after.isdecimal():
                     v2_fields["retry_after"] = int(retry_after)
@@ -138,6 +144,7 @@ class Client(BaseClient):
     .. code-block:: python
         :caption: Use ``with stardog.cloud.Client()`` if you want a context-managed client
 
+        >>> from stardog.cloud.api_v2 import VoiceboxTarget
         >>> with stardog.cloud.Client() as client:
         >>>     target = VoiceboxTarget(connection_id="some-id", database="cars")
         >>>     api = client.api_v2(token="my-secret-token", target=target)
@@ -159,7 +166,7 @@ class Client(BaseClient):
         timeout: Optional[float] = None,
     ):
         """
-        :param base_url: The base URL of the Stardog Cloud API.
+        :param base_url: The base URL of the Stardog Cloud API. For Launchpad, its address followed by ``/api``, such as ``https://launchpad.example.com/api``.
         :param timeout: Request timeout in seconds.
         """
         self._base_url = base_url
@@ -245,6 +252,7 @@ class AsyncClient(BaseClient):
     .. code-block:: python
         :caption: Use ``async with stardog.cloud.AsyncClient()`` if you want a context-managed client
 
+        >>> from stardog.cloud.api_v2 import VoiceboxTarget
         >>> async with stardog.cloud.AsyncClient() as client:
         >>>     target = VoiceboxTarget(connection_id="some-id", database="cars")
         >>>     api = client.api_v2(token="my-secret-token", target=target)
@@ -266,7 +274,7 @@ class AsyncClient(BaseClient):
         timeout: Optional[float] = None,
     ):
         """
-        :param base_url: The base URL of the Stardog Cloud API.
+        :param base_url: The base URL of the Stardog Cloud API. For Launchpad, its address followed by ``/api``, such as ``https://launchpad.example.com/api``.
         :param timeout: Request timeout in seconds. Defaults to 30s if not provided.
         """
         self._base_url = base_url

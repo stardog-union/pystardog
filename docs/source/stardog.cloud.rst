@@ -127,6 +127,7 @@ stardog.cloud.client
 
 .. automodule:: stardog.cloud.client
     :members:
+    :inherited-members: str
     :undoc-members:
     :show-inheritance:
     :special-members: __init__

@@ -32,6 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A target passed to a single call replaces the one given to `api_v2()` whole.
   Launchpad needs v4.3.0 or later.
 
+  Unlike on v1, `client_id` does not keep the conversations of your users apart:
+  they belong to the account of the token.
+
 - **More detail on Stardog Cloud errors.** `StardogCloudException` has new `code`,
   `details` and `retry_after` attributes, filled in from v2 errors. A 503 now
   raises the new `ServiceUnavailableException`, a subclass of the

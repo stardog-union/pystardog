@@ -63,9 +63,8 @@ each_question_method = pytest.mark.parametrize("method, path", QUESTION_ENDPOINT
 def call(method, *args, api=None, **kwargs):
     """Call a sync method, reading a stream to its end"""
     with Client() as client:
-        result = getattr(client.api_v2("sdc_token", **(api or {})), method)(
-            *args, **kwargs
-        )
+        api = client.api_v2(**{"token": "sdc_token", **(api or {})})
+        result = getattr(api, method)(*args, **kwargs)
         if method == "stream_ask":
             with result as stream:
                 return list(stream)
@@ -75,9 +74,8 @@ def call(method, *args, api=None, **kwargs):
 async def async_call(method, *args, api=None, **kwargs):
     """Call the async twin of a method, reading a stream to its end"""
     async with AsyncClient() as client:
-        result = getattr(client.api_v2("sdc_token", **(api or {})), f"async_{method}")(
-            *args, **kwargs
-        )
+        api = client.api_v2(**{"token": "sdc_token", **(api or {})})
+        result = getattr(api, f"async_{method}")(*args, **kwargs)
         if method == "stream_ask":
             async with result as stream:
                 return [event async for event in stream]
@@ -91,6 +89,26 @@ def run(request):
         return call
 
     return lambda *args, **kwargs: asyncio.run(async_call(*args, **kwargs))
+
+
+class EndlessStream(httpx.SyncByteStream, httpx.AsyncByteStream):
+    """A streamed answer that never finishes, and remembers being closed"""
+
+    closed = False
+
+    def __iter__(self):
+        while True:
+            yield (json.dumps({**ANSWER, "pending": True}) + "\n").encode()
+
+    async def __aiter__(self):
+        for line in self:
+            yield line
+
+    def close(self):
+        self.closed = True
+
+    async def aclose(self):
+        self.closed = True
 
 
 def mock_answer(path):
@@ -193,6 +211,48 @@ class TestQuestions:
 
     @each_question_method
     @respx.mock
+    def test_call_target_on_a_follow_up(self, run, method, path):
+        route = mock_answer(path)
+
+        run(method, "Who left?", CONVERSATION_ID, target=HR, api={"target": SALES})
+
+        assert sent_body(route) == {
+            "query": "Who left?",
+            "conversation_id": CONVERSATION_ID,
+            **HR_BODY,
+        }
+
+    @respx.mock
+    def test_none_in_a_target_is_not_sent(self, run):
+        """The server rejects null for some fields"""
+        route = mock_answer("/v2/voicebox/ask")
+        target = HR.model_copy(
+            update={"model": None, "named_graphs": None, "reasoning": None}
+        )
+
+        run("ask", "How many?", target=target)
+
+        assert sent_body(route) == {"query": "How many?", **HR_BODY}
+
+    @each_question_method
+    @respx.mock
+    def test_line_breaks_around_tokens_are_dropped(self, run, method, path):
+        """httpx refuses them with an error that shows the token"""
+        route = mock_answer(path)
+
+        run(
+            method,
+            "How many?",
+            stardog_auth_token_override="sd-token\n",
+            api={"token": "sdc_token\r\n"},
+        )
+
+        headers = route.calls.last.request.headers
+        assert headers["Authorization"] == "Bearer sdc_token"
+        assert headers["X-SD-Auth-Token"] == "sd-token"
+
+    @each_question_method
+    @respx.mock
     def test_call_target_without_a_pinned_one(self, run, method, path):
         route = mock_answer(path)
 
@@ -213,7 +273,7 @@ class TestQuestions:
     @each_question_method
     @respx.mock
     def test_empty_and_false_are_sent(self, run, method, path):
-        """They mean something else than leaving the field out"""
+        """What the caller sets is sent, also when it is falsy"""
         route = mock_answer(path)
         target = HR.model_copy(update={"named_graphs": [], "reasoning": False})
 
@@ -241,6 +301,7 @@ class TestQuestions:
         assert route.calls.last.request.headers["X-Client-Id"] == "on-call"
 
     @each_question_method
+    @respx.mock
     def test_client_id_cannot_be_positional(self, run, method, path):
         """On v1 it was the third argument"""
         with pytest.raises(TypeError, match="positional"):
@@ -283,6 +344,36 @@ class TestQuestions:
         assert [event.pending for event in events] == [True, True, False]
         # Longer than for the other calls, as on v1
         assert route.calls.last.request.extensions["timeout"]["read"] == 300
+
+    @respx.mock
+    def test_leaving_a_stream_early_closes_it(self):
+        body = EndlessStream()
+        respx.post(f"{BASE_URL}/v2/voicebox/stream/ask").mock(
+            return_value=httpx.Response(200, stream=body)
+        )
+        with Client() as client:
+            with client.api_v2("sdc_token").stream_ask("How many?") as stream:
+                next(stream)
+                assert not body.closed
+            assert body.closed
+
+    @respx.mock
+    def test_leaving_an_async_stream_early_closes_it(self):
+        body = EndlessStream()
+        respx.post(f"{BASE_URL}/v2/voicebox/stream/ask").mock(
+            return_value=httpx.Response(200, stream=body)
+        )
+
+        async def leave_early():
+            async with AsyncClient() as client:
+                api = client.api_v2("sdc_token")
+                async with api.async_stream_ask("How many?") as stream:
+                    async for _ in stream:
+                        break
+                    assert not body.closed
+                assert body.closed
+
+        asyncio.run(leave_early())
 
 
 class TestAccount:
@@ -381,6 +472,22 @@ class TestErrors:
 
         with pytest.raises(BadRequestException, match='database: Must be "hr"'):
             run(method, "How many?", conversation_id=CONVERSATION_ID, target=SALES)
+
+    @pytest.mark.parametrize("details", ["text", ["text"], {"field": "x"}, 5, [{}]])
+    @respx.mock
+    def test_details_of_another_shape_are_dropped(self, run, details):
+        """A proxy can send errors of its own"""
+        respx.get(f"{BASE_URL}/v2/whoami").mock(
+            return_value=httpx.Response(
+                400, json={"code": "x", "message": "Bad gateway", "details": details}
+            )
+        )
+
+        with pytest.raises(BadRequestException) as error:
+            run("whoami")
+
+        assert str(error.value) == "Bad gateway"
+        assert error.value.details == []
 
     @respx.mock
     def test_server_without_v2(self, run):

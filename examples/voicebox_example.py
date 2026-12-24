@@ -23,7 +23,9 @@ import os
 from dataclasses import dataclass
 from typing import Optional
 
+import httpx
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.prompt import Prompt
 from rich.syntax import Syntax
@@ -58,14 +60,14 @@ def display_connections(api: ApiV2, console: Console) -> None:
     """List the connections the token can use."""
     table = Table(title="Your connections", header_style="bold blue")
     for column in ("ID", "Name", "Endpoint", "Auth", "Workspace"):
-        table.add_column(column)
+        table.add_column(column, no_wrap=column == "ID")
     for connection in api.connections():
         table.add_row(
             connection.id,
-            connection.name,
+            escape(connection.name),
             connection.endpoint,
             connection.auth,
-            connection.workspace.name or connection.workspace.type,
+            escape(connection.workspace.name or connection.workspace.type),
         )
     console.print(table)
     console.print("Run again with --connection-id and --database to ask questions.")
@@ -271,6 +273,8 @@ def main() -> None:
             except stardog.cloud.exceptions.StardogCloudException as e:
                 error_type = type(e).__name__
                 console.print(f"[red]Stardog Cloud Error ({error_type}): {e}[/red]")
+            except httpx.HTTPError as e:
+                console.print(f"[red]Could not reach Stardog Cloud: {e}[/red]")
             return
 
         target = VoiceboxTarget(

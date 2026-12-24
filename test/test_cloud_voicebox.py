@@ -576,12 +576,12 @@ V1_ANSWER = {
 }
 
 
-def _assert_v1_request(route, auth_override=None):
+def _assert_v1_request(route, conversation_id, auth_override):
     """The exact v1 request. A missing conversation id is sent as null."""
     request = route.calls.last.request
     assert json.loads(request.content) == {
         "query": "How many?",
-        "conversation_id": None,
+        "conversation_id": conversation_id,
     }
     assert request.headers["Authorization"] == "Bearer app-key"
     assert request.headers["X-Client-Id"] == "me"
@@ -591,7 +591,10 @@ def _assert_v1_request(route, auth_override=None):
 class TestV1RequestUnchanged:
     """Pin the v1 wire format, so that work on v2 cannot change it"""
 
-    @pytest.mark.parametrize("auth_override", [None, "sd-token"])
+    @pytest.mark.parametrize(
+        "conversation_id, auth_override",
+        [(None, None), (V1_ANSWER["conversation_id"], "sd-token")],
+    )
     @pytest.mark.parametrize(
         "method, path",
         [
@@ -601,21 +604,26 @@ class TestV1RequestUnchanged:
         ],
     )
     @respx.mock
-    def test_sync(self, method, path, auth_override):
+    def test_sync(self, method, path, conversation_id, auth_override):
         with Client() as client:
             route = respx.post(f"{client.base_url}/v1/voicebox/{path}").mock(
                 return_value=httpx.Response(200, json=V1_ANSWER)
             )
             app = client.voicebox_app("app-key", "me")
             result = getattr(app, method)(
-                "How many?", stardog_auth_token_override=auth_override
+                "How many?",
+                conversation_id=conversation_id,
+                stardog_auth_token_override=auth_override,
             )
             if method == "stream_ask":
                 with result as stream:
                     list(stream)
-        _assert_v1_request(route, auth_override)
+        _assert_v1_request(route, conversation_id, auth_override)
 
-    @pytest.mark.parametrize("auth_override", [None, "sd-token"])
+    @pytest.mark.parametrize(
+        "conversation_id, auth_override",
+        [(None, None), (V1_ANSWER["conversation_id"], "sd-token")],
+    )
     @pytest.mark.parametrize(
         "method, path",
         [
@@ -626,14 +634,16 @@ class TestV1RequestUnchanged:
     )
     @respx.mock
     @pytest.mark.asyncio
-    async def test_async(self, method, path, auth_override):
+    async def test_async(self, method, path, conversation_id, auth_override):
         async with AsyncClient() as client:
             route = respx.post(f"{client.base_url}/v1/voicebox/{path}").mock(
                 return_value=httpx.Response(200, json=V1_ANSWER)
             )
             app = client.voicebox_app("app-key", "me")
             result = getattr(app, method)(
-                "How many?", stardog_auth_token_override=auth_override
+                "How many?",
+                conversation_id=conversation_id,
+                stardog_auth_token_override=auth_override,
             )
             if method == "async_stream_ask":
                 async with result as stream:
@@ -641,7 +651,7 @@ class TestV1RequestUnchanged:
                         pass
             else:
                 await result
-        _assert_v1_request(route, auth_override)
+        _assert_v1_request(route, conversation_id, auth_override)
 
 
 class TestV1Deprecation:
