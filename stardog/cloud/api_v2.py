@@ -106,6 +106,14 @@ class CloudConnection(BaseModel):
     """Where the connection lives"""
 
 
+class ApiV2Answer(VoiceboxAnswer):
+    """An answer from the v2 API."""
+
+    success: Optional[bool] = None
+    """``False`` if Voicebox failed to answer. ``content`` then holds an error message
+    instead of an answer; no exception is raised."""
+
+
 class ApiV2(_VoiceboxBase):
     """Version 2 of the Stardog Cloud API. Create it with ``client.api_v2()``.
 
@@ -181,15 +189,13 @@ class ApiV2(_VoiceboxBase):
             for connection in response.json()["connections"]
         ]
 
-    def _parse_answer(self, response: httpx.Response) -> VoiceboxAnswer:
+    def _parse_answer(self, response: httpx.Response) -> ApiV2Answer:
         """``pending`` is left out: it only has a meaning when streaming."""
-        data = response.json()
-        return VoiceboxAnswer(
-            content=data.get("result"),
-            message_id=data.get("message_id"),
-            conversation_id=data.get("conversation_id"),
-            actions=data.get("actions", []),
-        )
+        return self._parse_ndjson_line({**response.json(), "pending": None})
+
+    def _parse_ndjson_line(self, data: dict) -> ApiV2Answer:
+        answer = super()._parse_ndjson_line(data)
+        return ApiV2Answer(**dict(answer), success=data.get("success"))
 
     def whoami(self) -> CloudUser:
         """
@@ -231,7 +237,7 @@ class ApiV2(_VoiceboxBase):
         target: Optional[VoiceboxTarget] = None,
         client_id: Optional[str] = None,
         stardog_auth_token_override: Optional[str] = None,
-    ) -> VoiceboxAnswer:
+    ) -> ApiV2Answer:
         """
         Ask a question to Voicebox.
 
@@ -261,7 +267,7 @@ class ApiV2(_VoiceboxBase):
         target: Optional[VoiceboxTarget] = None,
         client_id: Optional[str] = None,
         stardog_auth_token_override: Optional[str] = None,
-    ) -> VoiceboxAnswer:
+    ) -> ApiV2Answer:
         """
         Ask a question to Voicebox.
 
@@ -287,7 +293,7 @@ class ApiV2(_VoiceboxBase):
         target: Optional[VoiceboxTarget] = None,
         client_id: Optional[str] = None,
         stardog_auth_token_override: Optional[str] = None,
-    ) -> VoiceboxAnswer:
+    ) -> ApiV2Answer:
         """
         Ask Voicebox to generate a SPARQL query based on a natural language question,
         without running it.
@@ -316,7 +322,7 @@ class ApiV2(_VoiceboxBase):
         target: Optional[VoiceboxTarget] = None,
         client_id: Optional[str] = None,
         stardog_auth_token_override: Optional[str] = None,
-    ) -> VoiceboxAnswer:
+    ) -> ApiV2Answer:
         """
         Ask Voicebox to generate a SPARQL query based on a natural language question,
         without running it.
@@ -344,12 +350,12 @@ class ApiV2(_VoiceboxBase):
         target: Optional[VoiceboxTarget] = None,
         client_id: Optional[str] = None,
         stardog_auth_token_override: Optional[str] = None,
-    ) -> Iterator[Iterator[VoiceboxAnswer]]:
+    ) -> Iterator[Iterator[ApiV2Answer]]:
         """
         Ask a question to Voicebox with a streaming response.
 
         Returns a context manager that yields an iterator of
-        :class:`stardog.cloud.voicebox.VoiceboxAnswer`. Each yielded answer has a ``pending``
+        :class:`stardog.cloud.api_v2.ApiV2Answer`. Each yielded answer has a ``pending``
         field: ``True`` for intermediate events and ``False`` for the final event containing
         the complete answer.
 
@@ -368,7 +374,7 @@ class ApiV2(_VoiceboxBase):
                 stardog_auth_token_override,
             ),
         ) as response:
-            yield self._iter_ndjson(response)
+            yield cast(Iterator[ApiV2Answer], self._iter_ndjson(response))
 
     @contextlib.asynccontextmanager
     async def async_stream_ask(
@@ -379,7 +385,7 @@ class ApiV2(_VoiceboxBase):
         target: Optional[VoiceboxTarget] = None,
         client_id: Optional[str] = None,
         stardog_auth_token_override: Optional[str] = None,
-    ) -> AsyncIterator[AsyncIterator[VoiceboxAnswer]]:
+    ) -> AsyncIterator[AsyncIterator[ApiV2Answer]]:
         """
         Ask a question to Voicebox with a streaming response.
 
@@ -398,4 +404,4 @@ class ApiV2(_VoiceboxBase):
                 stardog_auth_token_override,
             ),
         ) as response:
-            yield self._aiter_ndjson(response)
+            yield cast(AsyncIterator[ApiV2Answer], self._aiter_ndjson(response))

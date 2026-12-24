@@ -320,6 +320,22 @@ class TestQuestions:
         assert answer.interpreted_question == "How many products?"
         assert answer.sparql_query == "SELECT * { ?s ?p ?o }"
         assert answer.pending is None
+        assert answer.success is True
+
+    @each_question_method
+    @respx.mock
+    def test_failed_answer(self, run, method, path):
+        """Voicebox failing is a 200 with an error text as the answer"""
+        failure = {**ANSWER, "result": "An error occurred.", "success": False}
+        respx.post(f"{BASE_URL}{path}").mock(
+            return_value=httpx.Response(200, json=failure)
+        )
+
+        result = run(method, "How many?")
+
+        answer = result[-1] if method == "stream_ask" else result
+        assert answer.success is False
+        assert answer.content == "An error occurred."
 
     @respx.mock
     def test_stream(self, run):
