@@ -76,7 +76,7 @@ run_test_supported_python_versions: &run_test_supported_python_versions
     no_output_timeout: 15m
     command: |
       set -x
-      tox
+      tox run --skip-missing-interpreters false
 
 setup_pytest: &setup_pytest
   run:

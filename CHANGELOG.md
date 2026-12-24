@@ -7,6 +7,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Support for version 2 of the Stardog Cloud API.** `Client` and `AsyncClient`
+  have a new `api_v2()` method that takes a user API token, or on Launchpad an
+  access token from your identity provider. It offers `ask`, `generate_query` and
+  `stream_ask`, plus `whoami` and `connections`, each with an `async_` version
+  (VET-8089).
+
+  A Voicebox app used to hold the connection, database, model, named graphs and
+  reasoning setting on the server. On v2 the caller sends them, as a
+  `VoiceboxTarget`:
+
+  ```python
+  from stardog.cloud import Client, VoiceboxTarget
+
+  with Client() as client:
+      target = VoiceboxTarget(connection_id="...", database="sales")
+      api = client.api_v2(token="...", target=target)
+      answer = api.ask("Who are our top customers?")
+  ```
+
+  A target passed to a single call replaces the one given to `api_v2()` whole.
+  Launchpad needs v4.3.0 or later.
+
+  Answers have a `success` field, which is `False` if Voicebox failed and
+  `content` holds an error message. `message_type` tells an answer from, for
+  example, `not_found`, and `followup_examples` holds replies to suggest when
+  Voicebox asks for clarification. Unlike on v1, `client_id` does not keep the
+  conversations of your users apart: they belong to the account of the token.
+
+- **More detail on Stardog Cloud errors.** `StardogCloudException` has new `code`,
+  `details` and `retry_after` attributes, filled in from v2 errors. A 503 now
+  raises the new `ServiceUnavailableException`, a subclass of the
+  `StardogCloudException` it raised before (VET-8089).
+
+### Deprecated
+
+- **Voicebox app keys.** `Client.voicebox_app()`, `AsyncClient.voicebox_app()`,
+  `VoiceboxApp` and `VoiceboxAppSettings` are deprecated. They work as before, but
+  creating a `VoiceboxApp` now shows a `FutureWarning`. Stardog Cloud stops
+  accepting app keys on 18 February 2027; use `api_v2()` instead. See the
+  [migration guide](https://docs.stardog.com/voicebox/voicebox-v2-migration/)
+  (VET-8089).
+
+### Fixed
+
+- **`stardog.cloud` can be imported on Python 3.9.** Two method signatures
+  used the `str | None` syntax, which needs Python 3.10 (VET-8089).
+
+- **Some Stardog Cloud errors no longer end in an `AttributeError`.** An error
+  response whose JSON was not an object now raises a `StardogCloudException` like
+  any other error. So does an error page that is not UTF-8, which ended in a
+  `UnicodeDecodeError` (VET-8089).
+
+- **Streaming an answer with an unusual line break no longer fails.** A character
+  such as U+2028 in the answer ended `stream_ask` in a `JSONDecodeError` (VET-8089).
+
 ## [0.22.0] - 2026-11-09
 
 ### Changed

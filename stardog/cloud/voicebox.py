@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import json as json_module
 import uuid
+import warnings
 from typing import (
     TYPE_CHECKING,
     AsyncIterator,
@@ -18,12 +19,17 @@ if TYPE_CHECKING:
 
 import httpx
 from pydantic import BaseModel, Field, computed_field, ConfigDict
+from typing_extensions import deprecated
 
 _STREAM_DEFAULT_TIMEOUT = 300.0
 
 
 class VoiceboxAppSettings(BaseModel):
-    """Voicebox App settings. Some settings can be edited in the Stardog Cloud Portal."""
+    """Voicebox App settings. Some settings can be edited in the Stardog Cloud Portal.
+
+    .. deprecated:: 0.23.0
+        The v2 API has no Voicebox apps. Use :class:`stardog.cloud.api_v2.VoiceboxTarget`.
+    """
 
     name: str
     """name of the Voicebox App"""
@@ -87,20 +93,101 @@ class VoiceboxAnswer(BaseModel):
         )
 
 
-class VoiceboxApp:
-    """The Voicebox App created in the Stardog Cloud Portal."""
+class _VoiceboxBase:
+    """What the v1 and v2 Voicebox classes share."""
+
+    client: BaseClient
+
+    async def _ensure_response(self, response: ResponseType) -> httpx.Response:
+        """Helper method to handle both sync and async responses"""
+        if isinstance(response, Awaitable):
+            return await response
+        return response
+
+    def _resolve_stream_timeout(self) -> httpx.Timeout:
+        """Resolve the effective timeout for streaming requests.
+
+        Priority: client-level timeout (if explicitly set) > 300s default.
+        """
+        if self.client._timeout is not None:
+            effective = self.client._timeout
+        else:
+            effective = _STREAM_DEFAULT_TIMEOUT
+        return httpx.Timeout(effective, connect=self.client._DEFAULT_TIMEOUT)
+
+    def _parse_ndjson_line(self, data: dict) -> VoiceboxAnswer:
+        """Parse an NDJSON line into a VoiceboxAnswer, using the same mapping as ask()."""
+        return VoiceboxAnswer(
+            content=data.get("result", ""),
+            message_id=data.get("message_id"),
+            conversation_id=data.get("conversation_id"),
+            actions=data.get("actions", []),
+            pending=data.get("pending"),
+        )
+
+    # Lines are split on line feeds only. httpx's iter_lines() also splits on characters
+    # such as U+2028, which can be part of an answer.
+    def _iter_ndjson(self, response: httpx.Response) -> Iterator[VoiceboxAnswer]:
+        """Parse NDJSON lines from an httpx streaming response."""
+        rest = ""
+        for text in response.iter_text():
+            rest += text
+            if "\n" in text:
+                *lines, rest = rest.split("\n")
+                for line in filter(None, map(str.strip, lines)):
+                    yield self._parse_ndjson_line(json_module.loads(line))
+        if rest.strip():
+            yield self._parse_ndjson_line(json_module.loads(rest.strip()))
+
+    async def _aiter_ndjson(
+        self, response: httpx.Response
+    ) -> AsyncIterator[VoiceboxAnswer]:
+        """Parse NDJSON lines from an async httpx streaming response."""
+        rest = ""
+        async for text in response.aiter_text():
+            rest += text
+            if "\n" in text:
+                *lines, rest = rest.split("\n")
+                for line in filter(None, map(str.strip, lines)):
+                    yield self._parse_ndjson_line(json_module.loads(line))
+        if rest.strip():
+            yield self._parse_ndjson_line(json_module.loads(rest.strip()))
+
+
+# Only a marker for editors and type checkers, which need the message to be a literal.
+# The warning itself is in __init__.
+@deprecated(
+    "Voicebox app keys are deprecated. Use client.api_v2() with a user API token.",
+    category=None,
+)
+class VoiceboxApp(_VoiceboxBase):
+    """The Voicebox App created in the Stardog Cloud Portal.
+
+    .. deprecated:: 0.23.0
+        Voicebox app keys are being retired. Use
+        :obj:`stardog.cloud.client.BaseClient.api_v2` with a user API token. See the
+        `migration guide <https://docs.stardog.com/voicebox/voicebox-v2-migration/>`_.
+    """
 
     def __init__(
         self,
         client: BaseClient,
         app_api_token: str,
         client_id: Optional[str] = None,
+        *,
+        _stacklevel: int = 2,
     ):
         """
         :param client: the Stardog Cloud API Client
         :param app_api_token: the Voicebox app API token from Stardog Cloud
         :param client_id: a unique identifier to specify the identity of the Voicebox user
         """
+        warnings.warn(
+            "Voicebox app keys are deprecated. Use client.api_v2() with a user API "
+            "token. See https://docs.stardog.com/voicebox/voicebox-v2-migration/",
+            FutureWarning,  # a DeprecationWarning is hidden unless __main__ causes it
+            stacklevel=_stacklevel,
+        )
         self.app_api_token = app_api_token
         self.client = client
         self.client_id = client_id
@@ -133,12 +220,6 @@ class VoiceboxApp:
                 raise ValueError(
                     f"conversation_id must be a valid UUID format, got: {conversation_id}"
                 )
-
-    async def _ensure_response(self, response: ResponseType) -> httpx.Response:
-        """Helper method to handle both sync and async responses"""
-        if isinstance(response, Awaitable):
-            return await response
-        return response
 
     def settings(self) -> VoiceboxAppSettings:
         """
@@ -369,17 +450,6 @@ class VoiceboxApp:
             actions=data.get("actions", []),
         )
 
-    def _resolve_stream_timeout(self) -> httpx.Timeout:
-        """Resolve the effective timeout for streaming requests.
-
-        Priority: client-level timeout (if explicitly set) > 300s default.
-        """
-        if self.client._timeout is not None:
-            effective = self.client._timeout
-        else:
-            effective = _STREAM_DEFAULT_TIMEOUT
-        return httpx.Timeout(effective, connect=self.client._DEFAULT_TIMEOUT)
-
     @contextlib.contextmanager
     def stream_ask(
         self,
@@ -472,33 +542,3 @@ class VoiceboxApp:
             timeout=self._resolve_stream_timeout(),
         ) as response:
             yield self._aiter_ndjson(response)
-
-    def _parse_ndjson_line(self, data: dict) -> VoiceboxAnswer:
-        """Parse an NDJSON line into a VoiceboxAnswer, using the same mapping as ask()."""
-        return VoiceboxAnswer(
-            content=data.get("result", ""),
-            message_id=data.get("message_id"),
-            conversation_id=data.get("conversation_id"),
-            actions=data.get("actions", []),
-            pending=data.get("pending"),
-        )
-
-    def _iter_ndjson(self, response: httpx.Response) -> Iterator[VoiceboxAnswer]:
-        """Parse NDJSON lines from an httpx streaming response."""
-        for line in response.iter_lines():
-            line = line.strip()
-            if not line:
-                continue
-            data = json_module.loads(line)
-            yield self._parse_ndjson_line(data)
-
-    async def _aiter_ndjson(
-        self, response: httpx.Response
-    ) -> AsyncIterator[VoiceboxAnswer]:
-        """Parse NDJSON lines from an async httpx streaming response."""
-        async for line in response.aiter_lines():
-            line = line.strip()
-            if not line:
-                continue
-            data = json_module.loads(line)
-            yield self._parse_ndjson_line(data)

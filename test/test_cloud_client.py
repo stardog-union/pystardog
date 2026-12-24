@@ -13,6 +13,7 @@ from stardog.cloud.exceptions import (
     RateLimitExceededException,
     InternalServerException,
     GatewayTimeoutException,
+    ServiceUnavailableException,
     StardogCloudException,
 )
 
@@ -380,3 +381,188 @@ class TestAsyncClientStreamPost:
             ) as response:
                 pass
         assert exc_info.value.status_code == 401
+
+
+V2_DETAILS = [
+    {
+        "field": "connection_id",
+        "description": 'Must be "B", the conversation\'s connection.',
+    },
+    {"field": "database", "description": 'Must be "hr", the conversation\'s database.'},
+]
+
+
+def _get_error(response, path="/v2/whoami", base_url=StardogCloudAPIEndpoints.US.value):
+    """The exception a GET raises when the server sends ``response``"""
+    with respx.mock, Client(base_url=base_url) as client:
+        respx.get(f"{base_url}{path}").mock(return_value=response)
+        with pytest.raises(StardogCloudException) as exc_info:
+            client._get(path)
+    return exc_info.value
+
+
+class TestV2Errors:
+    """Test the error fields that only v2 sends"""
+
+    @pytest.mark.parametrize(
+        "status, code, exception_class",
+        [
+            (400, "invalid_request", BadRequestException),
+            (401, "invalid_token", UnauthorizedException),
+            (403, "forbidden", ForbiddenException),
+            (404, "not_found", NotFoundException),
+            (429, "rate_limited", RateLimitExceededException),
+            (500, "internal_error", InternalServerException),
+            (503, "service_unavailable", ServiceUnavailableException),
+        ],
+    )
+    def test_status_and_code(self, status, code, exception_class):
+        body = {"code": code, "message": "Nope.", "details": []}
+        error = _get_error(httpx.Response(status, json=body))
+
+        assert type(error) is exception_class
+        assert error.status_code == status
+        assert error.code == code
+        assert error.message == "Nope."
+        assert error.details == []
+        assert error.retry_after is None
+        assert str(error) == "Nope."
+
+    def test_details_are_in_str_but_not_in_message(self):
+        body = {
+            "code": "invalid_request",
+            "message": "Request does not match the conversation.",
+            "details": V2_DETAILS[:1],
+        }
+        error = _get_error(httpx.Response(400, json=body))
+
+        assert error.details == V2_DETAILS[:1]
+        assert error.message == "Request does not match the conversation."
+        assert str(error) == (
+            "Request does not match the conversation. "
+            '(connection_id: Must be "B", the conversation\'s connection.)'
+        )
+
+    @respx.mock
+    def test_error_page_that_is_not_utf_8(self):
+        page = "<h1>Passerelle d\u00e9faillante</h1>".encode("latin-1")
+        respx.get("https://cloud.stardog.com/api/v2/whoami").mock(
+            return_value=httpx.Response(502, content=page)
+        )
+        with pytest.raises(StardogCloudException) as error:
+            Client().api_v2("token").whoami()
+        assert error.value.status_code == 502
+
+    def test_str_without_a_message(self):
+        assert str(StardogCloudException(None, 400, details=V2_DETAILS[:1])).startswith(
+            f"({V2_DETAILS[0]['field']}: "
+        )
+
+    def test_str_lists_every_detail(self):
+        error = BadRequestException("Bad.", 400, details=V2_DETAILS)
+
+        assert str(error) == (
+            'Bad. (connection_id: Must be "B", the conversation\'s connection.; '
+            'database: Must be "hr", the conversation\'s database.)'
+        )
+
+    @pytest.mark.parametrize(
+        "header, expected",
+        [("5", 5), ("Wed, 21 Oct 2026 07:28:00 GMT", None), (None, None)],
+    )
+    def test_retry_after_on_429(self, header, expected):
+        body = {"code": "rate_limited", "message": "Too many requests.", "details": []}
+        headers = {"Retry-After": header} if header else {}
+        error = _get_error(httpx.Response(429, json=body, headers=headers))
+
+        assert error.retry_after == expected
+
+    def test_retry_after_only_on_429(self):
+        body = {"code": "service_unavailable", "message": "Busy.", "details": []}
+        error = _get_error(httpx.Response(503, json=body, headers={"Retry-After": "5"}))
+
+        assert error.retry_after is None
+
+    def test_error_without_code_is_read_as_v1(self):
+        """v1 errors never have a code, so nothing else is read from them"""
+        body = {"message": "Slow down", "details": V2_DETAILS}
+        error = _get_error(
+            httpx.Response(429, json=body, headers={"Retry-After": "5"}),
+            path="/v1/app",
+        )
+
+        assert str(error) == error.message == "Slow down"
+        assert error.code is None
+        assert error.details == []
+        assert error.retry_after is None
+
+    @pytest.mark.parametrize(
+        "base_url", [StardogCloudAPIEndpoints.US.value, "https://launchpad.test/api/"]
+    )
+    def test_server_without_v2(self, base_url):
+        page = httpx.Response(404, html="<html>Not Found</html>")
+        with respx.mock, Client(base_url=base_url) as client:
+            respx.get(f"{base_url.rstrip('/')}/v2/whoami").mock(return_value=page)
+            with pytest.raises(NotFoundException) as exc_info:
+                client._get("/v2/whoami")
+
+        assert "does not offer the v2 API" in exc_info.value.message
+        assert "v4.3.0" in exc_info.value.message
+        assert "<html>" not in str(exc_info.value)
+
+    @pytest.mark.parametrize(
+        "status, path, base_url",
+        [
+            (404, "/v1/app", "https://cloud.stardog.com/api"),
+            # "v2" here belongs to the server's address, not to the endpoint
+            (404, "/v1/app", "https://proxy.test/v2/api"),
+            (502, "/v2/whoami", "https://cloud.stardog.com/api"),
+        ],
+    )
+    def test_other_html_errors_keep_the_page_text(self, status, path, base_url):
+        page = httpx.Response(status, html="<html>Oops</html>")
+
+        assert _get_error(page, path, base_url).message == "<html>Oops</html>"
+
+    @pytest.mark.parametrize("path", ["/v1/app", "/v2/whoami"])
+    @pytest.mark.parametrize("body", ['["down"]', '"down"', "5", "null"])
+    def test_json_error_that_is_not_an_object(self, path, body):
+        error = _get_error(httpx.Response(502, text=body), path)
+
+        assert error.message == body
+        assert error.status_code == 502
+
+    @respx.mock
+    def test_stream_error_has_the_v2_fields(self):
+        body = {"code": "rate_limited", "message": "Too many.", "details": V2_DETAILS}
+        with Client() as client:
+            respx.post(f"{client.base_url}/v2/voicebox/stream/ask").mock(
+                return_value=httpx.Response(
+                    429, json=body, headers={"Retry-After": "5"}
+                )
+            )
+            with pytest.raises(RateLimitExceededException) as exc_info:
+                with client._stream_post("/v2/voicebox/stream/ask"):
+                    pass
+
+        assert exc_info.value.code == "rate_limited"
+        assert exc_info.value.details == V2_DETAILS
+        assert exc_info.value.retry_after == 5
+
+    @respx.mock
+    @pytest.mark.asyncio
+    async def test_async_stream_error_has_the_v2_fields(self):
+        body = {"code": "rate_limited", "message": "Too many.", "details": V2_DETAILS}
+        async with AsyncClient() as client:
+            respx.post(f"{client.base_url}/v2/voicebox/stream/ask").mock(
+                return_value=httpx.Response(
+                    429, json=body, headers={"Retry-After": "5"}
+                )
+            )
+            with pytest.raises(RateLimitExceededException) as exc_info:
+                async with client._stream_post("/v2/voicebox/stream/ask"):
+                    pass
+
+        assert exc_info.value.code == "rate_limited"
+        assert exc_info.value.details == V2_DETAILS
+        assert exc_info.value.retry_after == 5

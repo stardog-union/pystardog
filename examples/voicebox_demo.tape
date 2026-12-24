@@ -1,10 +1,11 @@
-# This demo requires a VOICEBOX_API_TOKEN environment variable.
+# This demo requires the VOICEBOX_API_TOKEN (a user API token), VOICEBOX_CONNECTION_ID
+# and VOICEBOX_DATABASE environment variables.
 # The example uses anonymous user and express endpoint by default.
-# The app token should be for a Voicebox app configured to use:
+# The connection and database should use:
 # - Anonymous user authentication against Stardog Express server  
 # - The c360-kit dataset (questions can be adapted for your dataset)
 # You may need additional env vars (STARDOG_ENDPOINT, STARDOG_USERNAME, etc.)
-# Get your app token from the Stardog Cloud console.
+# Get your token from Stardog Cloud.
 #
 # To record this demo, from the root of this repo, run:
 # vhs examples/voicebox_demo.tape
