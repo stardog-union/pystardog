@@ -35,7 +35,8 @@ import stardog
 import stardog.cloud
 import stardog.cloud.exceptions
 import stardog.exceptions
-from stardog.cloud.api_v2 import ApiV2, VoiceboxTarget
+from stardog.cloud import VoiceboxTarget
+from stardog.cloud.api_v2 import ApiV2
 
 # What Voicebox queries when the target has no named graphs. Without it, Stardog only
 # looks at the default graph.

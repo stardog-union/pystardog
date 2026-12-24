@@ -25,7 +25,7 @@ class StardogCloudException(Exception):
             f"{detail.get('field')}: {detail.get('description')}"
             for detail in self.details
         )
-        return f"{self.message} ({details})"
+        return f"{self.message or ''} ({details})".strip()
 
 
 class BadRequestException(StardogCloudException):

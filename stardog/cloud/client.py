@@ -1,6 +1,5 @@
 import contextlib
 import enum
-import json
 from abc import ABC, abstractmethod
 from types import TracebackType
 from typing import Awaitable, Optional, Union
@@ -101,7 +100,7 @@ class BaseClient(ABC):
             status_code = response.status_code
             try:
                 error_data = response.json()
-            except json.JSONDecodeError:
+            except ValueError:  # not JSON, or not even UTF-8
                 error_data = {"message": response.text}
                 if status_code == 404 and self._is_v2_request(response.request):
                     error_data = {"message": _NO_V2_API_MESSAGE}
@@ -146,7 +145,7 @@ class Client(BaseClient):
     .. code-block:: python
         :caption: Use ``with stardog.cloud.Client()`` if you want a context-managed client
 
-        >>> from stardog.cloud.api_v2 import VoiceboxTarget
+        >>> from stardog.cloud import VoiceboxTarget
         >>> with stardog.cloud.Client() as client:
         >>>     target = VoiceboxTarget(connection_id="some-id", database="cars")
         >>>     api = client.api_v2(token="my-secret-token", target=target)
@@ -254,7 +253,7 @@ class AsyncClient(BaseClient):
     .. code-block:: python
         :caption: Use ``async with stardog.cloud.AsyncClient()`` if you want a context-managed client
 
-        >>> from stardog.cloud.api_v2 import VoiceboxTarget
+        >>> from stardog.cloud import VoiceboxTarget
         >>> async with stardog.cloud.AsyncClient() as client:
         >>>     target = VoiceboxTarget(connection_id="some-id", database="cars")
         >>>     api = client.api_v2(token="my-secret-token", target=target)

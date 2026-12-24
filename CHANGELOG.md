@@ -20,8 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `VoiceboxTarget`:
 
   ```python
-  from stardog.cloud import Client
-  from stardog.cloud.api_v2 import VoiceboxTarget
+  from stardog.cloud import Client, VoiceboxTarget
 
   with Client() as client:
       target = VoiceboxTarget(connection_id="...", database="sales")
@@ -33,7 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Launchpad needs v4.3.0 or later.
 
   Answers have a `success` field, which is `False` if Voicebox failed and
-  `content` holds an error message. Unlike on v1, `client_id` does not keep the
+  `content` holds an error message. `message_type` tells an answer from, for
+  example, `not_found`, and `followup_examples` holds replies to suggest when
+  Voicebox asks for clarification. Unlike on v1, `client_id` does not keep the
   conversations of your users apart: they belong to the account of the token.
 
 - **More detail on Stardog Cloud errors.** `StardogCloudException` has new `code`,
@@ -45,7 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Voicebox app keys.** `Client.voicebox_app()`, `AsyncClient.voicebox_app()`,
   `VoiceboxApp` and `VoiceboxAppSettings` are deprecated. They work as before, but
-  creating a `VoiceboxApp` now raises a `DeprecationWarning`. Stardog Cloud stops
+  creating a `VoiceboxApp` now shows a `FutureWarning`. Stardog Cloud stops
   accepting app keys on 18 February 2027; use `api_v2()` instead. See the
   [migration guide](https://docs.stardog.com/voicebox/voicebox-v2-migration/)
   (VET-8089).
@@ -57,7 +58,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Some Stardog Cloud errors no longer end in an `AttributeError`.** An error
   response whose JSON was not an object now raises a `StardogCloudException` like
-  any other error (VET-8089).
+  any other error. So does an error page that is not UTF-8, which ended in a
+  `UnicodeDecodeError` (VET-8089).
+
+- **Streaming an answer with an unusual line break no longer fails.** A character
+  such as U+2028 in the answer ended `stream_ask` in a `JSONDecodeError` (VET-8089).
 
 ## [0.22.0] - 2026-11-09
 

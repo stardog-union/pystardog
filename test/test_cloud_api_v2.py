@@ -10,10 +10,17 @@ from pydantic import ValidationError
 
 from stardog.cloud import AsyncClient, Client
 from stardog.cloud.api_v2 import ApiV2, VoiceboxTarget
-from stardog.cloud.exceptions import BadRequestException, NotFoundException
+from stardog.cloud.exceptions import (
+    BadRequestException,
+    NotFoundException,
+    StardogCloudException,
+)
 
 # Nothing on v2 may use a deprecated part of the package.
-pytestmark = pytest.mark.filterwarnings("error::DeprecationWarning")
+pytestmark = [
+    pytest.mark.filterwarnings("error::DeprecationWarning"),
+    pytest.mark.filterwarnings("error::FutureWarning"),
+]
 
 BASE_URL = "https://cloud.stardog.com/api"
 CONVERSATION_ID = "550e8400-e29b-41d4-a716-446655440000"
@@ -340,6 +347,28 @@ class TestQuestions:
         assert answer.sparql_query == "SELECT * { ?s ?p ?o }"
         assert answer.pending is None
         assert answer.success is True
+        assert answer.message_type == "answer"
+        assert answer.followup_examples == []
+
+    @each_question_method
+    @respx.mock
+    def test_clarification(self, run, method, path):
+        """Not an answer, although nothing failed"""
+        clarification = {
+            **ANSWER,
+            "message_type": "request_for_clarification",
+            "followup_examples": ["2024", "2025"],
+        }
+        respx.post(f"{BASE_URL}{path}").mock(
+            return_value=httpx.Response(200, json=clarification)
+        )
+
+        result = run(method, "How many?")
+
+        answer = result[-1] if method == "stream_ask" else result
+        assert answer.success is True
+        assert answer.message_type == "request_for_clarification"
+        assert answer.followup_examples == ["2024", "2025"]
 
     @each_question_method
     @respx.mock
@@ -566,3 +595,77 @@ def test_every_method_has_an_async_twin():
     for name in sync:
         twin = methods[f"async_{name}"]
         assert methods[name].parameters == twin.parameters
+
+
+@pytest.mark.parametrize(
+    "method", ["whoami", "connections", "ask", "generate_query", "stream_ask"]
+)
+def test_sync_method_with_an_async_client(method):
+    api = AsyncClient().api_v2("token")
+    arguments = [] if method in ("whoami", "connections") else ["How many?"]
+    with pytest.raises(TypeError, match=rf"Use async_{method}\(\) instead"):
+        result = getattr(api, method)(*arguments)
+        with result:  # only a stream gets here, and fails when it is opened
+            pass
+
+
+def test_async_stream_with_a_sync_client():
+    async def ask():
+        async with Client().api_v2("token").async_stream_ask("How many?"):
+            pass
+
+    with pytest.raises(TypeError, match=r"Use stream_ask\(\) instead"):
+        asyncio.run(ask())
+
+
+@pytest.mark.parametrize("token", [None, ""])
+def test_missing_token(token):
+    with pytest.raises(ValueError, match="token is required"):
+        Client().api_v2(token)
+
+
+@pytest.mark.parametrize("token", ["secret\nline", "secret\x00", "\ufeffsecret"])
+def test_a_token_that_cannot_be_sent_is_not_shown(token):
+    api = Client().api_v2(token)
+    with pytest.raises(ValueError) as error:
+        api.whoami()
+    assert "secret" not in repr(error.value)
+
+    api = Client().api_v2("token")
+    with pytest.raises(ValueError) as error:
+        api.ask("How many?", stardog_auth_token_override=token)
+    assert "secret" not in repr(error.value)
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(301, headers={"Location": "https://example.com/api"}),
+        httpx.Response(200, html="<html>Stardog Cloud</html>"),
+    ],
+    ids=["redirect", "web page"],
+)
+@pytest.mark.parametrize("method", ["whoami", "ask", "stream_ask"])
+@respx.mock
+def test_wrong_address(run, method, response):
+    respx.route().mock(return_value=response)
+    with pytest.raises(StardogCloudException, match="Check the base_url"):
+        run(method, *([] if method == "whoami" else ["How many?"]))
+
+
+@pytest.mark.parametrize("timeout, expected", [(None, 300), (5, 5)])
+@respx.mock
+def test_stream_timeout(timeout, expected):
+    route = respx.route().mock(return_value=httpx.Response(200, json=ANSWER))
+    with Client(timeout=timeout) as client:
+        with client.api_v2("token").stream_ask("How many?") as answers:
+            list(answers)
+    assert route.calls.last.request.extensions["timeout"]["read"] == expected
+
+    async def ask():
+        async with AsyncClient(timeout=timeout) as client:
+            async with client.api_v2("token").async_stream_ask("How many?") as answers:
+                return [answer async for answer in answers]
+
+    asyncio.run(ask())
+    assert route.calls.last.request.extensions["timeout"]["read"] == expected

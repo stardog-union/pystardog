@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
-import json
+import inspect
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 import httpx
 from pydantic import BaseModel, ConfigDict
 
+from .exceptions import StardogCloudException
 from .voicebox import VoiceboxAnswer, _VoiceboxBase
 
 
@@ -39,7 +40,7 @@ class VoiceboxTarget(BaseModel):
     database: str
     """The Stardog database to ask about"""
     model: Optional[str] = None
-    """The model within the Stardog database. The server uses ``default`` if not set. Servers that still use the older Voicebox service fail the question instead, so set it if you can."""
+    """The model within the Stardog database. The server uses ``default`` if not set. With the older Voicebox service, such as on a Launchpad with ``VOICEBOX_USE_LEGACY_SERVICE=true``, the question fails instead, so set it there."""
     named_graphs: Optional[List[str]] = None
     """The named graphs to query. The server uses all local graphs, which leaves out virtual graphs, if not set."""
     reasoning: Optional[bool] = None
@@ -49,7 +50,8 @@ class VoiceboxTarget(BaseModel):
         self, *, update: Optional[Mapping[str, Any]] = None, deep: bool = False
     ) -> VoiceboxTarget:
         """Copy the target with some fields changed. Unlike in other pydantic models, the
-        changes are validated, so a misspelled field is an error."""
+        changes are validated, so a misspelled field is an error. The copy never shares
+        anything with the original, so ``deep`` makes no difference."""
         return type(self)(**{**self.model_dump(exclude_unset=True), **(update or {})})
 
 
@@ -113,8 +115,13 @@ class ApiV2Answer(VoiceboxAnswer):
     success: Optional[bool] = None
     """``False`` if Voicebox failed to answer. ``content`` then holds an error message
     instead of an answer; no exception is raised. ``True`` only means that nothing failed:
-    Voicebox may still not have found an answer, and stream events before the last one have
-    it too."""
+    stream events before the last one have it too, and ``message_type`` tells whether
+    Voicebox found an answer."""
+    message_type: Optional[str] = None
+    """The kind of answer, such as ``answer``, ``not_found``, ``request_for_clarification``
+    or ``failure``. Not set for stream events before the last one."""
+    followup_examples: List[str] = []
+    """Replies to suggest to the user, when Voicebox asks for clarification"""
 
 
 class ApiV2(_VoiceboxBase):
@@ -147,15 +154,30 @@ class ApiV2(_VoiceboxBase):
         :param target: where questions run, unless a call is given its own target
         :param client_id: optional label for the end user. Launchpad passes it on to Voicebox; Stardog Cloud ignores it. Unlike on v1, it does not keep the conversations of your users apart: they all belong to the account of the token, so keep track of who owns each ``conversation_id``.
         """
+        if not token:
+            raise ValueError("A token is required")
+
         self.client = client
         self.token = token
         self.target = target
         self.client_id = client_id
 
+    def _require_sync_client(self, method: str) -> None:
+        if inspect.iscoroutinefunction(self.client._get):
+            raise TypeError(
+                f"{method}() does not work with an AsyncClient. Use async_{method}() instead."
+            )
+
+    def _clean_token(self, token: str) -> str:
+        """Remove the line break of a token that was read from a file. httpx refuses other
+        unusual characters with an error that shows the token, so refuse them here."""
+        token = token.strip()
+        if not (token.isascii() and token.isprintable()):
+            raise ValueError("The token has a line break or an unusual character in it")
+        return token
+
     def _create_headers(self) -> dict:
-        # A line break, as when the token was read from a file, would make httpx raise an
-        # error that shows the token.
-        return {"Authorization": f"Bearer {self.token.strip()}"}
+        return {"Authorization": f"Bearer {self._clean_token(self.token)}"}
 
     def _create_question(
         self,
@@ -179,53 +201,49 @@ class ApiV2(_VoiceboxBase):
         if client_id:
             headers["X-Client-Id"] = client_id
         if stardog_auth_token_override:
-            headers["X-SD-Auth-Token"] = stardog_auth_token_override.strip()
+            headers["X-SD-Auth-Token"] = self._clean_token(stardog_auth_token_override)
 
         return {"json": body, "headers": headers}
 
+    def _check_address(self, response: httpx.Response) -> httpx.Response:
+        """A wrong base URL, such as one without ``/api``, can lead to a web page."""
+        content_type = response.headers.get("Content-Type", "")
+        if response.is_redirect or content_type.startswith("text/html"):
+            raise StardogCloudException(
+                "The server sent a redirect or a web page instead of an API answer. "
+                "Check the base_url of the client, for example https://<host>/api",
+                response.status_code,
+            )
+        return response
+
     def _parse_user(self, response: httpx.Response) -> CloudUser:
-        return CloudUser.model_validate(response.json())
+        return CloudUser.model_validate(self._check_address(response).json())
 
     def _parse_connections(self, response: httpx.Response) -> List[CloudConnection]:
         return [
             CloudConnection.model_validate(connection)
-            for connection in response.json()["connections"]
+            for connection in self._check_address(response).json()["connections"]
         ]
 
     def _parse_answer(self, response: httpx.Response) -> ApiV2Answer:
         """``pending`` is left out: it only has a meaning when streaming."""
-        return self._parse_ndjson_line({**response.json(), "pending": None})
+        data = self._check_address(response).json()
+        return self._parse_ndjson_line({**data, "pending": None})
 
     def _parse_ndjson_line(self, data: dict) -> ApiV2Answer:
         answer = super()._parse_ndjson_line(data)
-        return ApiV2Answer(**dict(answer), success=data.get("success"))
-
-    # Lines are split on line feeds only. httpx's iter_lines() also splits on characters
-    # such as U+2028, which can be part of an answer.
-    def _iter_ndjson(self, response: httpx.Response) -> Iterator[ApiV2Answer]:
-        rest = b""
-        for chunk in response.iter_bytes():
-            *lines, rest = (rest + chunk).split(b"\n")
-            for line in filter(bytes.strip, lines):
-                yield self._parse_ndjson_line(json.loads(line))
-        if rest.strip():
-            yield self._parse_ndjson_line(json.loads(rest))
-
-    async def _aiter_ndjson(
-        self, response: httpx.Response
-    ) -> AsyncIterator[ApiV2Answer]:
-        rest = b""
-        async for chunk in response.aiter_bytes():
-            *lines, rest = (rest + chunk).split(b"\n")
-            for line in filter(bytes.strip, lines):
-                yield self._parse_ndjson_line(json.loads(line))
-        if rest.strip():
-            yield self._parse_ndjson_line(json.loads(rest))
+        return ApiV2Answer(
+            **dict(answer),
+            success=data.get("success"),
+            message_type=data.get("message_type"),
+            followup_examples=data.get("followup_examples") or [],
+        )
 
     def whoami(self) -> CloudUser:
         """
         Returns the user the token belongs to, and when the token expires.
         """
+        self._require_sync_client("whoami")
         response = self.client._get("/v2/whoami", headers=self._create_headers())
         return self._parse_user(cast(httpx.Response, response))
 
@@ -242,6 +260,7 @@ class ApiV2(_VoiceboxBase):
         """
         Returns the Stardog connections you can use.
         """
+        self._require_sync_client("connections")
         response = self.client._get("/v2/connections", headers=self._create_headers())
         return self._parse_connections(cast(httpx.Response, response))
 
@@ -266,12 +285,17 @@ class ApiV2(_VoiceboxBase):
         """
         Ask a question to Voicebox.
 
+        The request times out after 30 seconds, unless the client was created with another
+        ``timeout``. For questions that take longer, set one or use
+        :obj:`stardog.cloud.api_v2.ApiV2.stream_ask`, which allows 5 minutes by default.
+
         :param question: the question to ask Voicebox, e.g. ``"How many products were sold in 2024?"``
         :param conversation_id: the id of the conversation to continue. If not provided, a new conversation is started and its id is returned in the answer. Conversations started on v1 cannot be continued.
         :param target: where to run this question, instead of the target given to ``client.api_v2()``. Starting a conversation needs one or the other. To continue one with the same settings, use the same target.
         :param client_id: label for the end user, instead of the one given to ``client.api_v2()``
         :param stardog_auth_token_override: optional bearer token for the Stardog server, used for this question instead of the credential of the connection. A connection whose ``auth`` is ``sso`` may need it.
         """
+        self._require_sync_client("ask")
         response = self.client._post(
             "/v2/voicebox/ask",
             **self._create_question(
@@ -327,6 +351,7 @@ class ApiV2(_VoiceboxBase):
         may not use the named graphs, the reasoning or the earlier questions of the
         conversation for this.
         """
+        self._require_sync_client("generate_query")
         response = self.client._post(
             "/v2/voicebox/generate-query",
             **self._create_question(
@@ -388,6 +413,7 @@ class ApiV2(_VoiceboxBase):
 
         Takes the same parameters as :obj:`stardog.cloud.api_v2.ApiV2.ask`.
         """
+        self._require_sync_client("stream_ask")
         with self.client._stream_post(
             "/v2/voicebox/stream/ask",
             timeout=self._resolve_stream_timeout(),
@@ -399,7 +425,8 @@ class ApiV2(_VoiceboxBase):
                 stardog_auth_token_override,
             ),
         ) as response:
-            yield self._iter_ndjson(response)
+            self._check_address(response)
+            yield cast(Iterator[ApiV2Answer], self._iter_ndjson(response))
 
     @contextlib.asynccontextmanager
     async def async_stream_ask(
@@ -418,7 +445,7 @@ class ApiV2(_VoiceboxBase):
 
         Async version of :obj:`stardog.cloud.api_v2.ApiV2.stream_ask`, with the same parameters.
         """
-        async with self.client._stream_post(
+        stream = self.client._stream_post(
             "/v2/voicebox/stream/ask",
             timeout=self._resolve_stream_timeout(),
             **self._create_question(
@@ -428,5 +455,11 @@ class ApiV2(_VoiceboxBase):
                 client_id,
                 stardog_auth_token_override,
             ),
-        ) as response:
-            yield self._aiter_ndjson(response)
+        )
+        if not hasattr(stream, "__aenter__"):
+            raise TypeError(
+                "async_stream_ask() needs an AsyncClient. Use stream_ask() instead."
+            )
+        async with stream as response:
+            self._check_address(response)
+            yield cast(AsyncIterator[ApiV2Answer], self._aiter_ndjson(response))

@@ -443,6 +443,21 @@ class TestV2Errors:
             '(connection_id: Must be "B", the conversation\'s connection.)'
         )
 
+    @respx.mock
+    def test_error_page_that_is_not_utf_8(self):
+        page = "<h1>Passerelle d\u00e9faillante</h1>".encode("latin-1")
+        respx.get("https://cloud.stardog.com/api/v2/whoami").mock(
+            return_value=httpx.Response(502, content=page)
+        )
+        with pytest.raises(StardogCloudException) as error:
+            Client().api_v2("token").whoami()
+        assert error.value.status_code == 502
+
+    def test_str_without_a_message(self):
+        assert str(StardogCloudException(None, 400, details=V2_DETAILS[:1])).startswith(
+            f"({V2_DETAILS[0]['field']}: "
+        )
+
     def test_str_lists_every_detail(self):
         error = BadRequestException("Bad.", 400, details=V2_DETAILS)
 
